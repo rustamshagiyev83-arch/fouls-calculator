@@ -43,6 +43,9 @@ LEAGUES_MAP = {
 }
 
 ESPN_BASE_URL = "https://espn.com"
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+}
 def poisson_pmf(k, lam):
     return math.exp(-lam) * (lam ** k) / math.factorial(k)
 
@@ -91,7 +94,7 @@ def kelly_with_push(p_win, p_lose, odds):
 @st.cache_data(ttl=86400)
 def fetch_teams_espn(league_slug):
     url = f"{ESPN_BASE_URL}/{league_slug}/teams"
-    resp = requests.get(url, timeout=15)
+    resp = requests.get(url, headers=HEADERS, timeout=15)
     resp.raise_for_status()
     data = resp.json()
     teams = {}
@@ -109,7 +112,7 @@ def fetch_teams_espn(league_slug):
 @st.cache_data(ttl=3600)
 def fetch_team_fouls_espn(league_slug, team_id, is_home_target):
     sched_url = f"{ESPN_BASE_URL}/{league_slug}/teams/{team_id}/schedule"
-    resp = requests.get(sched_url, timeout=15)
+    resp = requests.get(sched_url, headers=HEADERS, timeout=15)
     resp.raise_for_status()
     events = resp.json().get("events", [])
 
@@ -124,7 +127,7 @@ def fetch_team_fouls_espn(league_slug, team_id, is_home_target):
     for ev in completed[-12:]:
         ev_id = ev.get("id")
         sum_url = f"{ESPN_BASE_URL}/{league_slug}/summary"
-        s_resp = requests.get(sum_url, params={"event": ev_id}, timeout=15)
+        s_resp = requests.get(sum_url, params={"event": ev_id}, headers=HEADERS, timeout=15)
         if s_resp.status_code != 200:
             continue
         s_data = s_resp.json()
