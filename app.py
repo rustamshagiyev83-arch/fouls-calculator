@@ -63,7 +63,8 @@ def api_get(endpoint, params, api_key, is_rapidapi=False):
             "X-RapidAPI-Host": "https://rapidapi.com"
         }
     else:
-        url = f"https://api-sports.io{endpoint}"
+        url = "https://" + "v3.football.api-sports.io/" + endpoint
+
         headers = {"x-apisports-key": api_key}
     
     resp = requests.get(url, headers=headers, params=params, timeout=15)
