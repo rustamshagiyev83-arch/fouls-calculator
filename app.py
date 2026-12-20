@@ -3,9 +3,10 @@ import requests
 import pandas as pd
 import math
 import os
+import io
 from datetime import datetime
 
-st.set_page_config(page_title="Калькулятор фолов", layout="wide")
+st.set_page_config(page_title="Калькулятор фолов 2026/2027", layout="wide")
 
 HISTORY_FILE = "fouls_bets_history_v3.csv"
 FIELDNAMES = [
@@ -16,6 +17,31 @@ FIELDNAMES = [
     "ev_over", "ev_under", "recommendation", "kelly_pct",
     "stake", "result", "profit"
 ]
+
+LEAGUES_MAP = {
+    "🏴󠁧󠁢󠁥󠁮󠁧󠁿 Англия — Премьер-лига (EPL)": "eng.1",
+    "🏴󠁧󠁢󠁥󠁮󠁧󠁿 Англия — Чемпионшип": "eng.2",
+    "🇪🇸 Испания — Ла Лига": "esp.1",
+    "🇪🇸 Испания — Сегунда": "esp.2",
+    "🇮🇹 Италия — Серия А": "ita.1",
+    "🇮🇹 Италия — Серия Б": "ita.2",
+    "🇩🇪 Германия — Бундеслига": "ger.1",
+    "🇩🇪 Германия — 2. Бундеслига": "ger.2",
+    "🇫🇷 Франция — Лига 1": "fra.1",
+    "🇫🇷 Франция — Лига 2": "fra.2",
+    "🇷🇺 Россия — Премьер-лига (РПЛ)": "rus.1",
+    "🇳🇱 Нидерланды — Эредивизи": "ned.1",
+    "🇵🇹 Португалия — Примейра": "por.1",
+    "🇹🇷 Турция — Суперлига": "tur.1",
+    "🇧🇪 Бельгия — Про-лига": "bel.1",
+    "🏴󠁧󠁢󠁳󠁣󠁴󠁿 Шотландия — Премьершип": "sco.1",
+    "🇪🇺 Лига чемпионов УЕФА": "uefa.champions",
+    "🇪🇺 Лига Европы УЕФА": "uefa.europa",
+    "🇪🇺 Лига конференций УЕФА": "uefa.europa.conf",
+    "🇺🇸 США — МЛС": "usa.1",
+    "🇧🇷 Бразилия — Серия А": "bra.1",
+    "🇦🇷 Аргентина — Примера": "arg.1"
+}
 
 def poisson_pmf(k, lam):
     return math.exp(-lam) * (lam ** k) / math.factorial(k)
@@ -54,63 +80,73 @@ def ev_with_push(p_win, p_lose, odds):
 def kelly_with_push(p_win, p_lose, odds):
     b = odds - 1.0
     return max(0.0, (p_win * b - p_lose) / b) if b > 0 else 0.0
-
-def api_get(endpoint, params, api_key, is_rapidapi=False):
-    if is_rapidapi:
-        url = "https://" + "https://rapidapi.com" + endpoint
-        headers = {
-            "X-RapidAPI-Key": api_key,
-            "X-RapidAPI-Host": "https://rapidapi.com"
-        }
-    else:
-        url = "https://" + "v3.football.api-sports.io/" + endpoint
-        headers = {"x-apisports-key": api_key}
-    resp = requests.get(url, headers=headers, params=params, timeout=15)
+@st.cache_data(ttl=86400)
+def fetch_teams_espn(league_slug):
+    url = "https://" + f"https://espn.com{league_slug}/teams"
+    resp = requests.get(url, timeout=15)
     resp.raise_for_status()
-    return resp.json().get("response", [])
-@st.cache_data(ttl=86400)
-def fetch_leagues(api_key, is_rapidapi):
-    data = api_get("leagues", {}, api_key, is_rapidapi)
-    leagues = {}
-    for item in data:
-        l_id = item["league"]["id"]
-        name = f"{item['country']['name']} — {item['league']['name']}"
-        seasons = sorted([s["year"] for s in item["seasons"]], reverse=True)
-        if seasons:
-            leagues[name] = (l_id, seasons)
-    return dict(sorted(leagues.items()))
-
-@st.cache_data(ttl=86400)
-def fetch_teams(league_id, season, api_key, is_rapidapi):
-    data = api_get("teams", {"league": league_id, "season": season}, api_key, is_rapidapi)
-    return {item["team"]["name"]: item["team"]["id"] for item in data}
+    data = resp.json()
+    teams = {}
+    sports = data.get("sports", [])
+    if sports:
+        leagues = sports[0].get("leagues", [])
+        if leagues:
+            for item in leagues[0].get("teams", []):
+                t = item.get("team", {})
+                if t.get("displayName") and t.get("id"):
+                    teams[t["displayName"]] = str(t["id"])
+    return dict(sorted(teams.items()))
 
 @st.cache_data(ttl=3600)
-def fetch_team_fouls_profile(team_id, league_id, season, api_key, is_rapidapi, is_home_target):
-    fixtures = api_get("fixtures", {"team": team_id, "league": league_id, "season": season, "status": "FT"}, api_key, is_rapidapi)
-    fixtures.sort(key=lambda x: x["fixture"]["timestamp"])
+def fetch_team_fouls_espn(league_slug, team_id, is_home_target):
+    sched_url = "https://" + f"https://espn.com{league_slug}/teams/{team_id}/schedule"
+    resp = requests.get(sched_url, timeout=15)
+    resp.raise_for_status()
+    events = resp.json().get("events", [])
+    
+    completed = []
+    for ev in events:
+        comps = ev.get("competitions", [])
+        if comps and comps[0].get("status", {}).get("type", {}).get("completed"):
+            completed.append(ev)
+            
     venue_committed, venue_drawn, all_committed = [], [], []
-    for fix in fixtures[-15:]:
-        f_id = fix["fixture"]["id"]
-        is_home = (fix["teams"]["home"]["id"] == team_id)
-        stats = api_get("fixtures/statistics", {"fixture": f_id}, api_key, is_rapidapi)
-        if len(stats) < 2:
+    
+    for ev in completed[-12:]:
+        ev_id = ev.get("id")
+        sum_url = "https://" + f"https://espn.com{league_slug}/summary"
+        s_resp = requests.get(sum_url, params={"event": ev_id}, timeout=15)
+        if s_resp.status_code != 200:
             continue
-        team_fouls, opp_fouls = None, None
-        for team_stat in stats:
-            t_id = team_stat["team"]["id"]
-            fouls_val = next((s["value"] for s in team_stat["statistics"] if s["type"] == "Fouls"), None)
+        s_data = s_resp.json()
+        
+        team_fouls, opp_fouls, is_home = None, None, None
+        for t_box in s_data.get("boxscore", {}).get("teams", []):
+            t_info = t_box.get("team", {})
+            tid = str(t_info.get("id"))
+            home_away = t_box.get("homeAway", "")
+            
+            fouls_val = None
+            for stat in t_box.get("statistics", []):
+                if stat.get("name") in ("foulsCommitted", "fouls"):
+                    try:
+                        fouls_val = float(stat.get("displayValue", 0))
+                    except ValueError:
+                        pass
             if fouls_val is not None:
-                if t_id == team_id:
-                    team_fouls = float(fouls_val)
+                if tid == str(team_id):
+                    team_fouls = fouls_val
+                    is_home = (home_away == "home")
                 else:
-                    opp_fouls = float(fouls_val)
+                    opp_fouls = fouls_val
+                    
         if team_fouls is not None:
             all_committed.append(team_fouls)
             if is_home == is_home_target:
                 venue_committed.append(team_fouls)
                 if opp_fouls is not None:
                     venue_drawn.append(opp_fouls)
+                    
     season_avg = sum(venue_committed) / len(venue_committed) if venue_committed else (sum(all_committed) / len(all_committed) if all_committed else 12.0)
     drawn_avg = sum(venue_drawn) / len(venue_drawn) if venue_drawn else 0.0
     return {"season_avg": round(season_avg, 2), "drawn_avg": round(drawn_avg, 2), "last_5": all_committed[-5:]}
@@ -122,13 +158,14 @@ def load_history():
 
 def save_history_df(df):
     df.to_csv(HISTORY_FILE, index=False, encoding="utf-8")
-st.title("⚽ Калькулятор тотала фолов (Poisson / NegBin)")
+st.title("⚽ Калькулятор тотала фолов (Сезон 2026/2027)")
 
 with st.sidebar:
-    st.header("🔑 Настройки API-Football")
-    api_key = st.text_input("API Ключ", value=st.secrets.get("API_FOOTBALL_KEY", ""), type="password")
-    is_rapidapi = st.checkbox("Ключ получен через RapidAPI", value=False)
-    st.info("Без ключа — ручной режим. С ключом — автозагрузка лиг, команд и фолов.")
+    st.header("📁 Своя база (CSV)")
+    st.caption("Для редких лиг загрузите CSV со столбцами: team, home_fouls, away_fouls, home_drawn, away_drawn, last_5")
+    uploaded_csv = st.file_uploader("Загрузить таблицу фолов", type=["csv"])
+    sample_csv = "team,home_fouls,away_fouls,home_drawn,away_drawn,last_5\nTeam A,13.5,14.2,11.8,12.0,14 12 15 13 14\nTeam B,11.0,12.4,13.1,12.5,11 13 12 10 14"
+    st.download_button("📄 Скачать шаблон CSV", sample_csv.encode("utf-8"), "fouls_template.csv", "text/csv")
 
 tab_calc, tab_hist = st.tabs(["📊 Новый расчет", "📜 История и статистика"])
 
@@ -143,17 +180,16 @@ with tab_calc:
         if k not in st.session_state:
             st.session_state[k] = v
 
-    if api_key:
-        st.subheader("1. Выбор матча из базы (Автосбор)")
+    st.subheader("1. Автосбор статистики (Сезон 2026/2027)")
+    source_mode = st.radio("Источник данных:", ["🌐 Автозагрузка онлайн (ESPN 2026/2027)", "📁 Из загруженного CSV-файла"], horizontal=True)
+
+    if source_mode == "🌐 Автозагрузка онлайн (ESPN 2026/2027)":
         try:
-            leagues = fetch_leagues(api_key, is_rapidapi)
-            col_l, col_s = st.columns([3, 1])
-            selected_league = col_l.selectbox("Выберите лигу", list(leagues.keys()))
-            l_id, seasons_list = leagues[selected_league]
-            season = col_s.selectbox("Сезон", seasons_list, index=0)
-            teams = fetch_teams(l_id, season, api_key, is_rapidapi)
+            selected_league_name = st.selectbox("Выберите лигу", list(LEAGUES_MAP.keys()))
+            league_slug = LEAGUES_MAP[selected_league_name]
+            teams = fetch_teams_espn(league_slug)
             if not teams:
-                st.warning("На бесплатном тарифе этот сезон недоступен. Выберите более ранний сезон (например, 2024 или 2023) в списке справа.")
+                st.warning("Список команд для этой лиги временно недоступен.")
             else:
                 col_t1, col_t2, col_btn = st.columns([2, 2, 1])
                 sel_home = col_t1.selectbox("Хозяева (Команда A)", list(teams.keys()), index=0)
@@ -164,9 +200,9 @@ with tab_calc:
                     if sel_home == sel_away:
                         st.warning("Выберите разные команды.")
                     else:
-                        with st.spinner("Загружаем статистику фолов..."):
-                            prof_a = fetch_team_fouls_profile(teams[sel_home], l_id, season, api_key, is_rapidapi, True)
-                            prof_b = fetch_team_fouls_profile(teams[sel_away], l_id, season, api_key, is_rapidapi, False)
+                        with st.spinner("Собираем свежую статистику фолов за сезон 2026/2027..."):
+                            prof_a = fetch_team_fouls_espn(league_slug, teams[sel_home], True)
+                            prof_b = fetch_team_fouls_espn(league_slug, teams[sel_away], False)
                             st.session_state["team_a"] = sel_home
                             st.session_state["team_b"] = sel_away
                             st.session_state["a_season"] = prof_a["season_avg"]
@@ -176,9 +212,33 @@ with tab_calc:
                             st.session_state["a_last_str"] = " ".join(str(int(x)) for x in prof_a["last_5"]) if prof_a["last_5"] else str(prof_a["season_avg"])
                             st.session_state["b_last_str"] = " ".join(str(int(x)) for x in prof_b["last_5"]) if prof_b["last_5"] else str(prof_b["season_avg"])
                             st.session_state["league_avg"] = round(prof_a["season_avg"] + prof_b["season_avg"], 1)
-                            st.success("Данные загружены!")
+                            st.success("Свежие данные сезона 2026/2027 загружены!")
         except Exception as e:
-            st.error(f"Ошибка API: {e}")
+            st.error(f"Ошибка загрузки: {e}")
+    else:
+        if uploaded_csv is not None:
+            custom_df = pd.read_csv(uploaded_csv)
+            c_teams = custom_df["team"].astype(str).tolist()
+            col_c1, col_c2, col_cbtn = st.columns([2, 2, 1])
+            c_home = col_c1.selectbox("Хозяева из CSV", c_teams, index=0)
+            c_away = col_c2.selectbox("Гости из CSV", c_teams, index=min(1, len(c_teams)-1))
+            col_cbtn.write("")
+            col_cbtn.write("")
+            if col_cbtn.button("📥 Подставить из CSV", use_container_width=True):
+                row_a = custom_df[custom_df["team"] == c_home].iloc[0]
+                row_b = custom_df[custom_df["team"] == c_away].iloc[0]
+                st.session_state["team_a"] = c_home
+                st.session_state["team_b"] = c_away
+                st.session_state["a_season"] = float(row_a["home_fouls"])
+                st.session_state["b_season"] = float(row_b["away_fouls"])
+                st.session_state["a_drawn"] = float(row_a.get("home_drawn", 0.0))
+                st.session_state["b_drawn"] = float(row_b.get("away_drawn", 0.0))
+                st.session_state["a_last_str"] = str(row_a.get("last_5", row_a["home_fouls"]))
+                st.session_state["b_last_str"] = str(row_b.get("last_5", row_b["away_fouls"]))
+                st.session_state["league_avg"] = round(float(row_a["home_fouls"]) + float(row_b["away_fouls"]), 1)
+                st.success("Данные из вашей таблицы подставлены!")
+        else:
+            st.info("Загрузите ваш CSV-файл в боковом меню слева (кнопка >> в левом верхнем углу).")
 
     st.subheader("2. Параметры матча")
     c1, c2, c3 = st.columns(3)
