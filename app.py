@@ -3,7 +3,6 @@ import requests
 import pandas as pd
 import math
 import os
-import io
 from datetime import datetime
 
 st.set_page_config(page_title="Калькулятор фолов 2026/2027", layout="wide")
@@ -19,8 +18,8 @@ FIELDNAMES = [
 ]
 
 LEAGUES_MAP = {
-    "🏴󠁧󠁢󠁥󠁮󠁧󠁿 Англия — Премьер-лига (EPL)": "eng.1",
-    "🏴󠁧󠁢󠁥󠁮󠁧󠁿 Англия — Чемпионшип": "eng.2",
+    "🇬🇧 Англия — Премьер-лига (EPL)": "eng.1",
+    "🇬🇧 Англия — Чемпионшип": "eng.2",
     "🇪🇸 Испания — Ла Лига": "esp.1",
     "🇪🇸 Испания — Сегунда": "esp.2",
     "🇮🇹 Италия — Серия А": "ita.1",
@@ -34,7 +33,7 @@ LEAGUES_MAP = {
     "🇵🇹 Португалия — Примейра": "por.1",
     "🇹🇷 Турция — Суперлига": "tur.1",
     "🇧🇪 Бельгия — Про-лига": "bel.1",
-    "🏴󠁧󠁢󠁳󠁣󠁴󠁿 Шотландия — Премьершип": "sco.1",
+    "🇬🇧 Шотландия — Премьершип": "sco.1",
     "🇪🇺 Лига чемпионов УЕФА": "uefa.champions",
     "🇪🇺 Лига Европы УЕФА": "uefa.europa",
     "🇪🇺 Лига конференций УЕФА": "uefa.europa.conf",
@@ -43,8 +42,10 @@ LEAGUES_MAP = {
     "🇦🇷 Аргентина — Примера": "arg.1"
 }
 
+ESPN_BASE_URL = "https://espn.com"
 def poisson_pmf(k, lam):
     return math.exp(-lam) * (lam ** k) / math.factorial(k)
+
 
 def neg_binom_pmf(k, lam, var):
     p = lam / var
@@ -53,13 +54,16 @@ def neg_binom_pmf(k, lam, var):
     log_prob = log_coeff + r * math.log(p) + k * math.log(1.0 - p)
     return math.exp(log_prob)
 
+
 def get_pmf(k, lam, var):
     if var is not None and var > lam * 1.01:
         return neg_binom_pmf(k, lam, var)
     return poisson_pmf(k, lam)
 
+
 def get_cdf(k, lam, var):
     return sum(get_pmf(i, lam, var) for i in range(k + 1))
+
 
 def calculate_probabilities(lam, line, var=None):
     is_integer_line = float(line).is_integer()
@@ -74,15 +78,19 @@ def calculate_probabilities(lam, line, var=None):
         p_over = max(0.0, 1.0 - p_under)
     return p_over, p_push, p_under
 
+
 def ev_with_push(p_win, p_lose, odds):
     return p_win * (odds - 1.0) - p_lose
+
 
 def kelly_with_push(p_win, p_lose, odds):
     b = odds - 1.0
     return max(0.0, (p_win * b - p_lose) / b) if b > 0 else 0.0
+
+
 @st.cache_data(ttl=86400)
 def fetch_teams_espn(league_slug):
-    url = "https://" + f"https://espn.com{league_slug}/teams"
+    url = f"{ESPN_BASE_URL}/{league_slug}/teams"
     resp = requests.get(url, timeout=15)
     resp.raise_for_status()
     data = resp.json()
@@ -97,35 +105,36 @@ def fetch_teams_espn(league_slug):
                     teams[t["displayName"]] = str(t["id"])
     return dict(sorted(teams.items()))
 
+
 @st.cache_data(ttl=3600)
 def fetch_team_fouls_espn(league_slug, team_id, is_home_target):
-    sched_url = "https://" + f"https://espn.com{league_slug}/teams/{team_id}/schedule"
+    sched_url = f"{ESPN_BASE_URL}/{league_slug}/teams/{team_id}/schedule"
     resp = requests.get(sched_url, timeout=15)
     resp.raise_for_status()
     events = resp.json().get("events", [])
-    
+
     completed = []
     for ev in events:
         comps = ev.get("competitions", [])
         if comps and comps[0].get("status", {}).get("type", {}).get("completed"):
             completed.append(ev)
-            
+
     venue_committed, venue_drawn, all_committed = [], [], []
-    
+
     for ev in completed[-12:]:
         ev_id = ev.get("id")
-        sum_url = "https://" + f"https://espn.com{league_slug}/summary"
+        sum_url = f"{ESPN_BASE_URL}/{league_slug}/summary"
         s_resp = requests.get(sum_url, params={"event": ev_id}, timeout=15)
         if s_resp.status_code != 200:
             continue
         s_data = s_resp.json()
-        
+
         team_fouls, opp_fouls, is_home = None, None, None
         for t_box in s_data.get("boxscore", {}).get("teams", []):
             t_info = t_box.get("team", {})
             tid = str(t_info.get("id"))
             home_away = t_box.get("homeAway", "")
-            
+
             fouls_val = None
             for stat in t_box.get("statistics", []):
                 if stat.get("name") in ("foulsCommitted", "fouls"):
@@ -139,22 +148,32 @@ def fetch_team_fouls_espn(league_slug, team_id, is_home_target):
                     is_home = (home_away == "home")
                 else:
                     opp_fouls = fouls_val
-                    
+
         if team_fouls is not None:
             all_committed.append(team_fouls)
             if is_home == is_home_target:
                 venue_committed.append(team_fouls)
                 if opp_fouls is not None:
                     venue_drawn.append(opp_fouls)
-                    
-    season_avg = sum(venue_committed) / len(venue_committed) if venue_committed else (sum(all_committed) / len(all_committed) if all_committed else 12.0)
+
+    season_avg = (
+        sum(venue_committed) / len(venue_committed)
+        if venue_committed
+        else (sum(all_committed) / len(all_committed) if all_committed else 12.0)
+    )
     drawn_avg = sum(venue_drawn) / len(venue_drawn) if venue_drawn else 0.0
-    return {"season_avg": round(season_avg, 2), "drawn_avg": round(drawn_avg, 2), "last_5": all_committed[-5:]}
+    return {
+        "season_avg": round(season_avg, 2),
+        "drawn_avg": round(drawn_avg, 2),
+        "last_5": all_committed[-5:]
+    }
+
 
 def load_history():
     if os.path.isfile(HISTORY_FILE):
         return pd.read_csv(HISTORY_FILE)
     return pd.DataFrame(columns=FIELDNAMES)
+
 
 def save_history_df(df):
     df.to_csv(HISTORY_FILE, index=False, encoding="utf-8")
@@ -164,7 +183,11 @@ with st.sidebar:
     st.header("📁 Своя база (CSV)")
     st.caption("Для редких лиг загрузите CSV со столбцами: team, home_fouls, away_fouls, home_drawn, away_drawn, last_5")
     uploaded_csv = st.file_uploader("Загрузить таблицу фолов", type=["csv"])
-    sample_csv = "team,home_fouls,away_fouls,home_drawn,away_drawn,last_5\nTeam A,13.5,14.2,11.8,12.0,14 12 15 13 14\nTeam B,11.0,12.4,13.1,12.5,11 13 12 10 14"
+    sample_csv = (
+        "team,home_fouls,away_fouls,home_drawn,away_drawn,last_5\n"
+        "Team A,13.5,14.2,11.8,12.0,14 12 15 13 14\n"
+        "Team B,11.0,12.4,13.1,12.5,11 13 12 10 14"
+    )
     st.download_button("📄 Скачать шаблон CSV", sample_csv.encode("utf-8"), "fouls_template.csv", "text/csv")
 
 tab_calc, tab_hist = st.tabs(["📊 Новый расчет", "📜 История и статистика"])
@@ -181,7 +204,11 @@ with tab_calc:
             st.session_state[k] = v
 
     st.subheader("1. Автосбор статистики (Сезон 2026/2027)")
-    source_mode = st.radio("Источник данных:", ["🌐 Автозагрузка онлайн (ESPN 2026/2027)", "📁 Из загруженного CSV-файла"], horizontal=True)
+    source_mode = st.radio(
+        "Источник данных:",
+        ["🌐 Автозагрузка онлайн (ESPN 2026/2027)", "📁 Из загруженного CSV-файла"],
+        horizontal=True
+    )
 
     if source_mode == "🌐 Автозагрузка онлайн (ESPN 2026/2027)":
         try:
@@ -193,7 +220,7 @@ with tab_calc:
             else:
                 col_t1, col_t2, col_btn = st.columns([2, 2, 1])
                 sel_home = col_t1.selectbox("Хозяева (Команда A)", list(teams.keys()), index=0)
-                sel_away = col_t2.selectbox("Гости (Команда B)", list(teams.keys()), index=min(1, len(teams)-1))
+                sel_away = col_t2.selectbox("Гости (Команда B)", list(teams.keys()), index=min(1, len(teams) - 1))
                 col_btn.write("")
                 col_btn.write("")
                 if col_btn.button("📥 Загрузить данные", use_container_width=True):
@@ -209,8 +236,16 @@ with tab_calc:
                             st.session_state["b_season"] = prof_b["season_avg"]
                             st.session_state["a_drawn"] = prof_a["drawn_avg"]
                             st.session_state["b_drawn"] = prof_b["drawn_avg"]
-                            st.session_state["a_last_str"] = " ".join(str(int(x)) for x in prof_a["last_5"]) if prof_a["last_5"] else str(prof_a["season_avg"])
-                            st.session_state["b_last_str"] = " ".join(str(int(x)) for x in prof_b["last_5"]) if prof_b["last_5"] else str(prof_b["season_avg"])
+                            st.session_state["a_last_str"] = (
+                                " ".join(str(int(x)) for x in prof_a["last_5"])
+                                if prof_a["last_5"]
+                                else str(prof_a["season_avg"])
+                            )
+                            st.session_state["b_last_str"] = (
+                                " ".join(str(int(x)) for x in prof_b["last_5"])
+                                if prof_b["last_5"]
+                                else str(prof_b["season_avg"])
+                            )
                             st.session_state["league_avg"] = round(prof_a["season_avg"] + prof_b["season_avg"], 1)
                             st.success("Свежие данные сезона 2026/2027 загружены!")
         except Exception as e:
@@ -221,7 +256,7 @@ with tab_calc:
             c_teams = custom_df["team"].astype(str).tolist()
             col_c1, col_c2, col_cbtn = st.columns([2, 2, 1])
             c_home = col_c1.selectbox("Хозяева из CSV", c_teams, index=0)
-            c_away = col_c2.selectbox("Гости из CSV", c_teams, index=min(1, len(c_teams)-1))
+            c_away = col_c2.selectbox("Гости из CSV", c_teams, index=min(1, len(c_teams) - 1))
             col_cbtn.write("")
             col_cbtn.write("")
             if col_cbtn.button("📥 Подставить из CSV", use_container_width=True):
@@ -239,7 +274,6 @@ with tab_calc:
                 st.success("Данные из вашей таблицы подставлены!")
         else:
             st.info("Загрузите ваш CSV-файл в боковом меню слева (кнопка >> в левом верхнем углу).")
-
     st.subheader("2. Параметры матча")
     c1, c2, c3 = st.columns(3)
     with c1:
@@ -257,6 +291,7 @@ with tab_calc:
         league_avg = st.number_input("Среднее фолов по лиге", min_value=1.0, step=0.5, key="league_avg")
         referee = st.text_input("Судья (необязательно)", key="referee")
         ref_avg = st.number_input("Средние фолы при судье", min_value=1.0, step=0.5, value=league_avg)
+
     st.subheader("3. Линия букмекера и банк")
     b1, b2, b3, b4 = st.columns(4)
     line = b1.number_input("Линия тотала", min_value=0.5, value=24.5, step=0.5)
@@ -305,14 +340,32 @@ with tab_calc:
         if rec != "SKIP" and st.button("💾 Сохранить ставку в историю", type="primary"):
             df = load_history()
             new_row = pd.DataFrame([{
-                "datetime": datetime.now().strftime("%Y-%m-%d %H:%M"), "match": f"{team_a} vs {team_b}",
-                "referee": referee, "line": line, "odds_over": odds_o, "odds_under": odds_u,
-                "a_home_season": a_season, "b_away_season": b_season, "a_last": round(a_last, 2), "b_last": round(b_last, 2),
-                "weight_last": w_last, "a_mixed": round(a_mixed, 2), "b_mixed": round(b_mixed, 2),
-                "lam": round(lam, 2), "variance": round(auto_var, 2), "dist_model": dist_name,
-                "p_over": round(p_o, 4), "p_push": round(p_p, 4), "p_under": round(p_u, 4),
-                "ev_over": round(ev_o, 4), "ev_under": round(ev_u, 4), "recommendation": rec,
-                "kelly_pct": round(k_pct, 2), "stake": round(stake, 2), "result": "pending", "profit": 0.0
+                "datetime": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "match": f"{team_a} vs {team_b}",
+                "referee": referee,
+                "line": line,
+                "odds_over": odds_o,
+                "odds_under": odds_u,
+                "a_home_season": a_season,
+                "b_away_season": b_season,
+                "a_last": round(a_last, 2),
+                "b_last": round(b_last, 2),
+                "weight_last": w_last,
+                "a_mixed": round(a_mixed, 2),
+                "b_mixed": round(b_mixed, 2),
+                "lam": round(lam, 2),
+                "variance": round(auto_var, 2),
+                "dist_model": dist_name,
+                "p_over": round(p_o, 4),
+                "p_push": round(p_p, 4),
+                "p_under": round(p_u, 4),
+                "ev_over": round(ev_o, 4),
+                "ev_under": round(ev_u, 4),
+                "recommendation": rec,
+                "kelly_pct": round(k_pct, 2),
+                "stake": round(stake, 2),
+                "result": "pending",
+                "profit": 0.0
             }])
             save_history_df(pd.concat([df, new_row], ignore_index=True))
             st.success("Ставка сохранена!")
@@ -359,4 +412,9 @@ with tab_hist:
                 st.rerun()
 
         st.dataframe(df, use_container_width=True)
-        st.download_button("⬇️ Скачать историю (CSV)", df.to_csv(index=False).encode("utf-8"), "fouls_bets_history_v3.csv", "text/csv")
+        st.download_button(
+            "⬇️ Скачать историю (CSV)",
+            df.to_csv(index=False).encode("utf-8"),
+            "fouls_bets_history_v3.csv",
+            "text/csv"
+        )
