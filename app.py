@@ -57,29 +57,27 @@ def kelly_with_push(p_win, p_lose, odds):
 
 def api_get(endpoint, params, api_key, is_rapidapi=False):
     if is_rapidapi:
-        url = f"https://rapidapi.com{endpoint}"
+        url = "https://" + "https://rapidapi.com" + endpoint
         headers = {
             "X-RapidAPI-Key": api_key,
             "X-RapidAPI-Host": "https://rapidapi.com"
         }
     else:
         url = "https://" + "v3.football.api-sports.io/" + endpoint
-
         headers = {"x-apisports-key": api_key}
-    
     resp = requests.get(url, headers=headers, params=params, timeout=15)
     resp.raise_for_status()
     return resp.json().get("response", [])
 @st.cache_data(ttl=86400)
 def fetch_leagues(api_key, is_rapidapi):
-    data = api_get("leagues", {"current": "true"}, api_key, is_rapidapi)
+    data = api_get("leagues", {}, api_key, is_rapidapi)
     leagues = {}
     for item in data:
         l_id = item["league"]["id"]
         name = f"{item['country']['name']} — {item['league']['name']}"
-        seasons = [s["year"] for s in item["seasons"] if s.get("current")]
-        season = seasons[0] if seasons else datetime.now().year
-        leagues[name] = (l_id, season)
+        seasons = sorted([s["year"] for s in item["seasons"]], reverse=True)
+        if seasons:
+            leagues[name] = (l_id, seasons)
     return dict(sorted(leagues.items()))
 
 @st.cache_data(ttl=86400)
@@ -91,17 +89,13 @@ def fetch_teams(league_id, season, api_key, is_rapidapi):
 def fetch_team_fouls_profile(team_id, league_id, season, api_key, is_rapidapi, is_home_target):
     fixtures = api_get("fixtures", {"team": team_id, "league": league_id, "season": season, "status": "FT"}, api_key, is_rapidapi)
     fixtures.sort(key=lambda x: x["fixture"]["timestamp"])
-    
     venue_committed, venue_drawn, all_committed = [], [], []
-    recent_fixtures = fixtures[-15:]
-    
-    for fix in recent_fixtures:
+    for fix in fixtures[-15:]:
         f_id = fix["fixture"]["id"]
         is_home = (fix["teams"]["home"]["id"] == team_id)
         stats = api_get("fixtures/statistics", {"fixture": f_id}, api_key, is_rapidapi)
         if len(stats) < 2:
             continue
-            
         team_fouls, opp_fouls = None, None
         for team_stat in stats:
             t_id = team_stat["team"]["id"]
@@ -111,24 +105,15 @@ def fetch_team_fouls_profile(team_id, league_id, season, api_key, is_rapidapi, i
                     team_fouls = float(fouls_val)
                 else:
                     opp_fouls = float(fouls_val)
-                    
         if team_fouls is not None:
             all_committed.append(team_fouls)
             if is_home == is_home_target:
                 venue_committed.append(team_fouls)
                 if opp_fouls is not None:
                     venue_drawn.append(opp_fouls)
-                    
     season_avg = sum(venue_committed) / len(venue_committed) if venue_committed else (sum(all_committed) / len(all_committed) if all_committed else 12.0)
     drawn_avg = sum(venue_drawn) / len(venue_drawn) if venue_drawn else 0.0
-    last_5 = all_committed[-5:]
-    last_avg = sum(last_5) / len(last_5) if last_5 else season_avg
-    
-    return {
-        "season_avg": round(season_avg, 2),
-        "drawn_avg": round(drawn_avg, 2),
-        "last_5": last_5
-    }
+    return {"season_avg": round(season_avg, 2), "drawn_avg": round(drawn_avg, 2), "last_5": all_committed[-5:]}
 
 def load_history():
     if os.path.isfile(HISTORY_FILE):
@@ -162,31 +147,36 @@ with tab_calc:
         st.subheader("1. Выбор матча из базы (Автосбор)")
         try:
             leagues = fetch_leagues(api_key, is_rapidapi)
-            selected_league = st.selectbox("Выберите лигу", list(leagues.keys()))
-            l_id, season = leagues[selected_league]
+            col_l, col_s = st.columns([3, 1])
+            selected_league = col_l.selectbox("Выберите лигу", list(leagues.keys()))
+            l_id, seasons_list = leagues[selected_league]
+            season = col_s.selectbox("Сезон", seasons_list, index=0)
             teams = fetch_teams(l_id, season, api_key, is_rapidapi)
-            col_t1, col_t2, col_btn = st.columns([2, 2, 1])
-            sel_home = col_t1.selectbox("Хозяева (Команда A)", list(teams.keys()), index=0)
-            sel_away = col_t2.selectbox("Гости (Команда B)", list(teams.keys()), index=min(1, len(teams)-1))
-            col_btn.write("")
-            col_btn.write("")
-            if col_btn.button("📥 Загрузить данные", use_container_width=True):
-                if sel_home == sel_away:
-                    st.warning("Выберите разные команды.")
-                else:
-                    with st.spinner("Загружаем статистику фолов..."):
-                        prof_a = fetch_team_fouls_profile(teams[sel_home], l_id, season, api_key, is_rapidapi, True)
-                        prof_b = fetch_team_fouls_profile(teams[sel_away], l_id, season, api_key, is_rapidapi, False)
-                        st.session_state["team_a"] = sel_home
-                        st.session_state["team_b"] = sel_away
-                        st.session_state["a_season"] = prof_a["season_avg"]
-                        st.session_state["b_season"] = prof_b["season_avg"]
-                        st.session_state["a_drawn"] = prof_a["drawn_avg"]
-                        st.session_state["b_drawn"] = prof_b["drawn_avg"]
-                        st.session_state["a_last_str"] = " ".join(str(int(x)) for x in prof_a["last_5"]) if prof_a["last_5"] else str(prof_a["season_avg"])
-                        st.session_state["b_last_str"] = " ".join(str(int(x)) for x in prof_b["last_5"]) if prof_b["last_5"] else str(prof_b["season_avg"])
-                        st.session_state["league_avg"] = round(prof_a["season_avg"] + prof_b["season_avg"], 1)
-                        st.success("Данные загружены!")
+            if not teams:
+                st.warning("На бесплатном тарифе этот сезон недоступен. Выберите более ранний сезон (например, 2024 или 2023) в списке справа.")
+            else:
+                col_t1, col_t2, col_btn = st.columns([2, 2, 1])
+                sel_home = col_t1.selectbox("Хозяева (Команда A)", list(teams.keys()), index=0)
+                sel_away = col_t2.selectbox("Гости (Команда B)", list(teams.keys()), index=min(1, len(teams)-1))
+                col_btn.write("")
+                col_btn.write("")
+                if col_btn.button("📥 Загрузить данные", use_container_width=True):
+                    if sel_home == sel_away:
+                        st.warning("Выберите разные команды.")
+                    else:
+                        with st.spinner("Загружаем статистику фолов..."):
+                            prof_a = fetch_team_fouls_profile(teams[sel_home], l_id, season, api_key, is_rapidapi, True)
+                            prof_b = fetch_team_fouls_profile(teams[sel_away], l_id, season, api_key, is_rapidapi, False)
+                            st.session_state["team_a"] = sel_home
+                            st.session_state["team_b"] = sel_away
+                            st.session_state["a_season"] = prof_a["season_avg"]
+                            st.session_state["b_season"] = prof_b["season_avg"]
+                            st.session_state["a_drawn"] = prof_a["drawn_avg"]
+                            st.session_state["b_drawn"] = prof_b["drawn_avg"]
+                            st.session_state["a_last_str"] = " ".join(str(int(x)) for x in prof_a["last_5"]) if prof_a["last_5"] else str(prof_a["season_avg"])
+                            st.session_state["b_last_str"] = " ".join(str(int(x)) for x in prof_b["last_5"]) if prof_b["last_5"] else str(prof_b["season_avg"])
+                            st.session_state["league_avg"] = round(prof_a["season_avg"] + prof_b["season_avg"], 1)
+                            st.success("Данные загружены!")
         except Exception as e:
             st.error(f"Ошибка API: {e}")
 
@@ -207,7 +197,6 @@ with tab_calc:
         league_avg = st.number_input("Среднее фолов по лиге", min_value=1.0, step=0.5, key="league_avg")
         referee = st.text_input("Судья (необязательно)", key="referee")
         ref_avg = st.number_input("Средние фолы при судье", min_value=1.0, step=0.5, value=league_avg)
-
     st.subheader("3. Линия букмекера и банк")
     b1, b2, b3, b4 = st.columns(4)
     line = b1.number_input("Линия тотала", min_value=0.5, value=24.5, step=0.5)
