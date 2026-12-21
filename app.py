@@ -8,6 +8,8 @@ from datetime import datetime
 st.set_page_config(page_title="Калькулятор фолов 2026/2027", layout="wide")
 
 HISTORY_FILE = "fouls_bets_history_v3.csv"
+MAX_STAKE_PCT = 4.0  # Максимальный потолок ставки в % от банка
+
 FIELDNAMES = [
     "datetime", "match", "referee", "line", "odds_over", "odds_under",
     "a_home_season", "b_away_season", "a_last", "b_last", "weight_last",
@@ -42,12 +44,13 @@ LEAGUES_MAP = {
     "🇦🇷 Аргентина — Примера": "arg.1"
 }
 
-ESPN_BASE_URL = "https://site.api." + "https://espn.com"
-
+ESPN_BASE_URL = "https://espn.com"
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 }
+
+
 def poisson_pmf(k, lam):
     return math.exp(-lam) * (lam ** k) / math.factorial(k)
 
@@ -91,8 +94,6 @@ def ev_with_push(p_win, p_lose, odds):
 def kelly_with_push(p_win, p_lose, odds):
     b = odds - 1.0
     return max(0.0, (p_win * b - p_lose) / b) if b > 0 else 0.0
-
-
 @st.cache_data(ttl=86400)
 def fetch_teams_espn(league_slug):
     url = f"{ESPN_BASE_URL}/{league_slug}/teams"
@@ -170,7 +171,8 @@ def fetch_team_fouls_espn(league_slug, team_id, is_home_target):
     return {
         "season_avg": round(season_avg, 2),
         "drawn_avg": round(drawn_avg, 2),
-        "last_5": all_committed[-5:]
+        "last_10": all_committed[-10:],
+        "found_games": len(all_committed)
     }
 
 
@@ -182,6 +184,8 @@ def load_history():
 
 def save_history_df(df):
     df.to_csv(HISTORY_FILE, index=False, encoding="utf-8")
+
+
 st.title("⚽ Калькулятор тотала фолов (Сезон 2026/2027)")
 
 with st.sidebar:
@@ -242,17 +246,20 @@ with tab_calc:
                             st.session_state["a_drawn"] = prof_a["drawn_avg"]
                             st.session_state["b_drawn"] = prof_b["drawn_avg"]
                             st.session_state["a_last_str"] = (
-                                " ".join(str(int(x)) for x in prof_a["last_5"])
-                                if prof_a["last_5"]
+                                " ".join(str(int(x)) for x in prof_a["last_10"])
+                                if prof_a["last_10"]
                                 else str(prof_a["season_avg"])
                             )
                             st.session_state["b_last_str"] = (
-                                " ".join(str(int(x)) for x in prof_b["last_5"])
-                                if prof_b["last_5"]
+                                " ".join(str(int(x)) for x in prof_b["last_10"])
+                                if prof_b["last_10"]
                                 else str(prof_b["season_avg"])
                             )
                             st.session_state["league_avg"] = round(prof_a["season_avg"] + prof_b["season_avg"], 1)
-                            st.success("Свежие данные сезона 2026/2027 загружены!")
+                            if prof_a["found_games"] == 0 or prof_b["found_games"] == 0:
+                                st.warning("ESPN не отдаёт детальную статистику фолов по этой лиге — подставлены базовые значения.")
+                            else:
+                                st.success(f"Загружено матчей: {sel_home} ({prof_a['found_games']}), {sel_away} ({prof_b['found_games']})!")
         except Exception as e:
             st.error(f"Ошибка загрузки: {e}")
     else:
@@ -302,10 +309,12 @@ with tab_calc:
     line = b1.number_input("Линия тотала", min_value=0.5, value=24.5, step=0.5)
     odds_o = b2.number_input("Коэф. БОЛЬШЕ", min_value=1.01, value=1.90, step=0.01)
     odds_u = b3.number_input("Коэф. МЕНЬШЕ", min_value=1.01, value=1.90, step=0.01)
-    bank = b4.number_input("Ваш банк", min_value=0.0, value=1000.0, step=100.0)
+    bank = b4.number_input("Ваш банк", min_value=0.0, value=10000.0, step=500.0)
 
     def parse_series(raw_str):
         nums = [float(x) for x in raw_str.strip().replace(",", ".").split()]
+        if not nums:
+            raise ValueError("Пустая строка")
         mean_val = sum(nums) / len(nums)
         var_val = sum((x - mean_val) ** 2 for x in nums) / (len(nums) - 1) if len(nums) > 1 else None
         return mean_val, var_val
@@ -328,9 +337,11 @@ with tab_calc:
         k_o, k_u = kelly_with_push(p_o, p_u, odds_o), kelly_with_push(p_u, p_o, odds_u)
 
         if ev_o > 0 and ev_o > ev_u:
-            rec, k_pct = f"OVER {line}", k_o * 25
+            rec = f"OVER {line}"
+            k_pct = min(MAX_STAKE_PCT, k_o * 25)
         elif ev_u > 0 and ev_u > ev_o:
-            rec, k_pct = f"UNDER {line}", k_u * 25
+            rec = f"UNDER {line}"
+            k_pct = min(MAX_STAKE_PCT, k_u * 25)
         else:
             rec, k_pct = "SKIP", 0.0
         stake = bank * k_pct / 100 if bank > 0 else 0.0
