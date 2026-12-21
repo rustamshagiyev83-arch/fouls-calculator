@@ -4,11 +4,12 @@ import pandas as pd
 import math
 import os
 from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
 
 st.set_page_config(page_title="Калькулятор фолов 2026/2027", layout="wide")
 
 HISTORY_FILE = "fouls_bets_history_v3.csv"
-MAX_STAKE_PCT = 4.0  # Максимальный потолок ставки в % от банка
+MAX_STAKE_PCT = 4.0
 
 FIELDNAMES = [
     "datetime", "match", "referee", "line", "odds_over", "odds_under",
@@ -22,39 +23,80 @@ FIELDNAMES = [
 LEAGUES_MAP = {
     "🇬🇧 Англия — Премьер-лига (EPL)": "eng.1",
     "🇬🇧 Англия — Чемпионшип": "eng.2",
+    "🇬🇧 Англия — Лига 1": "eng.3",
+    "🇬🇧 Англия — Лига 2": "eng.4",
     "🇪🇸 Испания — Ла Лига": "esp.1",
     "🇪🇸 Испания — Сегунда": "esp.2",
     "🇮🇹 Италия — Серия А": "ita.1",
     "🇮🇹 Италия — Серия Б": "ita.2",
     "🇩🇪 Германия — Бундеслига": "ger.1",
     "🇩🇪 Германия — 2. Бундеслига": "ger.2",
+    "🇩🇪 Германия — 3. Лига": "ger.3",
     "🇫🇷 Франция — Лига 1": "fra.1",
     "🇫🇷 Франция — Лига 2": "fra.2",
     "🇷🇺 Россия — Премьер-лига (РПЛ)": "rus.1",
     "🇳🇱 Нидерланды — Эредивизи": "ned.1",
+    "🇳🇱 Нидерланды — Первый дивизион": "ned.2",
     "🇵🇹 Португалия — Примейра": "por.1",
     "🇹🇷 Турция — Суперлига": "tur.1",
     "🇧🇪 Бельгия — Про-лига": "bel.1",
     "🇬🇧 Шотландия — Премьершип": "sco.1",
+    "🇬🇧 Шотландия — Чемпионшип": "sco.2",
+    "🇦🇹 Австрия — Бундеслига": "aut.1",
+    "🇨🇭 Швейцария — Суперлига": "sui.1",
+    "🇬🇷 Греция — Суперлига": "gre.1",
+    "🇩🇰 Дания — Суперлига": "den.1",
+    "🇸🇪 Швеция — Аллсвенскан": "swe.1",
+    "🇳🇴 Норвегия — Элитсерия": "nor.1",
+    "🇸🇦 Саудовская Аравия — Про-лига": "ksa.1",
+    "🇯🇵 Япония — Джей-лига 1": "jpn.1",
+    "🇦🇺 Австралия — А-Лига": "aus.1",
     "🇪🇺 Лига чемпионов УЕФА": "uefa.champions",
     "🇪🇺 Лига Европы УЕФА": "uefa.europa",
     "🇪🇺 Лига конференций УЕФА": "uefa.europa.conf",
     "🇺🇸 США — МЛС": "usa.1",
+    "🇲🇽 Мексика — Лига МХ": "mex.1",
     "🇧🇷 Бразилия — Серия А": "bra.1",
     "🇦🇷 Аргентина — Примера": "arg.1"
 }
+LEAGUE_AVG_FOULS = {
+    "eng.1": 23.5, "eng.2": 22.8, "eng.3": 23.2, "eng.4": 23.6,
+    "esp.1": 24.8, "esp.2": 25.5,
+    "ita.1": 24.6, "ita.2": 26.0,
+    "ger.1": 22.6, "ger.2": 23.8, "ger.3": 24.4,
+    "fra.1": 23.9, "fra.2": 24.5,
+    "rus.1": 24.4,
+    "ned.1": 21.8, "ned.2": 22.4,
+    "por.1": 26.2,
+    "tur.1": 26.0,
+    "bel.1": 23.4,
+    "sco.1": 23.2, "sco.2": 23.8,
+    "aut.1": 24.8,
+    "sui.1": 24.5,
+    "gre.1": 26.4,
+    "den.1": 22.5,
+    "swe.1": 22.9,
+    "nor.1": 22.2,
+    "ksa.1": 22.8,
+    "jpn.1": 21.5,
+    "aus.1": 23.6,
+    "uefa.champions": 22.4,
+    "uefa.europa": 23.8,
+    "uefa.europa.conf": 24.2,
+    "usa.1": 23.6,
+    "mex.1": 24.9,
+    "bra.1": 26.8,
+    "arg.1": 26.5
+}
 
 ESPN_BASE_URL = "".join(["https:", "//", "site.api.", "espn", ".com/apis/site/v2/sports/soccer"])
-
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 }
 
-
 def poisson_pmf(k, lam):
     return math.exp(-lam) * (lam ** k) / math.factorial(k)
-
 
 def neg_binom_pmf(k, lam, var):
     p = lam / var
@@ -63,16 +105,13 @@ def neg_binom_pmf(k, lam, var):
     log_prob = log_coeff + r * math.log(p) + k * math.log(1.0 - p)
     return math.exp(log_prob)
 
-
 def get_pmf(k, lam, var):
     if var is not None and var > lam * 1.01:
         return neg_binom_pmf(k, lam, var)
     return poisson_pmf(k, lam)
 
-
 def get_cdf(k, lam, var):
     return sum(get_pmf(i, lam, var) for i in range(k + 1))
-
 
 def calculate_probabilities(lam, line, var=None):
     is_integer_line = float(line).is_integer()
@@ -87,10 +126,8 @@ def calculate_probabilities(lam, line, var=None):
         p_over = max(0.0, 1.0 - p_under)
     return p_over, p_push, p_under
 
-
 def ev_with_push(p_win, p_lose, odds):
     return p_win * (odds - 1.0) - p_lose
-
 
 def kelly_with_push(p_win, p_lose, odds):
     b = odds - 1.0
@@ -112,7 +149,6 @@ def fetch_teams_espn(league_slug):
                     teams[t["displayName"]] = str(t["id"])
     return dict(sorted(teams.items()))
 
-
 @st.cache_data(ttl=3600)
 def fetch_team_fouls_espn(league_slug, team_id, is_home_target):
     sched_url = f"{ESPN_BASE_URL}/{league_slug}/teams/{team_id}/schedule"
@@ -120,15 +156,20 @@ def fetch_team_fouls_espn(league_slug, team_id, is_home_target):
     resp.raise_for_status()
     events = resp.json().get("events", [])
 
+    is_uefa = league_slug.startswith("uefa.")
     completed = []
     for ev in events:
         comps = ev.get("competitions", [])
-        if comps and comps[0].get("status", {}).get("type", {}).get("completed"):
-            completed.append(ev)
+        if not comps or not comps[0].get("status", {}).get("type", {}).get("completed"):
+            continue
+        ev_league = ev.get("league", {}).get("slug", league_slug)
+        if not is_uefa and ev_league != league_slug:
+            continue
+        completed.append(ev)
 
     venue_committed, venue_drawn, all_committed = [], [], []
 
-    for ev in completed[-12:]:
+    for ev in completed:
         ev_id = ev.get("id")
         sum_url = f"{ESPN_BASE_URL}/{league_slug}/summary"
         s_resp = requests.get(sum_url, params={"event": ev_id}, headers=HEADERS, timeout=15)
@@ -173,19 +214,69 @@ def fetch_team_fouls_espn(league_slug, team_id, is_home_target):
         "season_avg": round(season_avg, 2),
         "drawn_avg": round(drawn_avg, 2),
         "last_10": all_committed[-10:],
-        "found_games": len(all_committed)
+        "found_games": len(all_committed),
+        "venue_games": len(venue_committed)
     }
+@st.cache_data(ttl=604800)
+def fetch_season_league_avg(league_slug, fallback_avg):
+    try:
+        now = datetime.now()
+        start_year = now.year if now.month >= 7 else now.year - 1
+        date_range = f"{start_year}0801-{now.strftime('%Y%m%d')}"
 
+        sb_url = f"{ESPN_BASE_URL}/{league_slug}/scoreboard"
+        resp = requests.get(sb_url, params={"dates": date_range, "limit": 500}, headers=HEADERS, timeout=20)
+        if resp.status_code != 200:
+            return fallback_avg, 0
+
+        events = resp.json().get("events", [])
+        completed_ids = [
+            ev.get("id") for ev in events
+            if ev.get("competitions", [{}])[0].get("status", {}).get("type", {}).get("completed")
+        ]
+        if len(completed_ids) < 10:
+            return fallback_avg, 0
+
+        def get_match_fouls(ev_id):
+            try:
+                s_resp = requests.get(
+                    f"{ESPN_BASE_URL}/{league_slug}/summary",
+                    params={"event": ev_id},
+                    headers=HEADERS,
+                    timeout=10
+                )
+                if s_resp.status_code != 200:
+                    return None
+                match_fouls, teams_cnt = 0.0, 0
+                for t_box in s_resp.json().get("boxscore", {}).get("teams", []):
+                    for stat in t_box.get("statistics", []):
+                        if stat.get("name") in ("foulsCommitted", "fouls"):
+                            try:
+                                match_fouls += float(stat.get("displayValue", 0))
+                                teams_cnt += 1
+                            except ValueError:
+                                pass
+                return match_fouls if (teams_cnt == 2 and match_fouls > 0) else None
+            except Exception:
+                return None
+
+        with ThreadPoolExecutor(max_workers=15) as executor:
+            results = list(executor.map(get_match_fouls, completed_ids))
+
+        totals = [x for x in results if x is not None]
+        if len(totals) >= 10:
+            return round(sum(totals) / len(totals), 2), len(totals)
+        return fallback_avg, 0
+    except Exception:
+        return fallback_avg, 0
 
 def load_history():
     if os.path.isfile(HISTORY_FILE):
         return pd.read_csv(HISTORY_FILE)
     return pd.DataFrame(columns=FIELDNAMES)
 
-
 def save_history_df(df):
     df.to_csv(HISTORY_FILE, index=False, encoding="utf-8")
-
 
 st.title("⚽ Калькулятор тотала фолов (Сезон 2026/2027)")
 
@@ -199,7 +290,6 @@ with st.sidebar:
         "Team B,11.0,12.4,13.1,12.5,11 13 12 10 14"
     )
     st.download_button("📄 Скачать шаблон CSV", sample_csv.encode("utf-8"), "fouls_template.csv", "text/csv")
-
 tab_calc, tab_hist = st.tabs(["📊 Новый расчет", "📜 История и статистика"])
 
 with tab_calc:
@@ -237,9 +327,12 @@ with tab_calc:
                     if sel_home == sel_away:
                         st.warning("Выберите разные команды.")
                     else:
-                        with st.spinner("Собираем свежую статистику фолов за сезон 2026/2027..."):
+                        with st.spinner("Собираем статистику команд и все матчи сезона по лиге..."):
                             prof_a = fetch_team_fouls_espn(league_slug, teams[sel_home], True)
                             prof_b = fetch_team_fouls_espn(league_slug, teams[sel_away], False)
+                            fallback_val = LEAGUE_AVG_FOULS.get(league_slug, 24.0)
+                            live_l_avg, total_l_games = fetch_season_league_avg(league_slug, fallback_val)
+
                             st.session_state["team_a"] = sel_home
                             st.session_state["team_b"] = sel_away
                             st.session_state["a_season"] = prof_a["season_avg"]
@@ -256,11 +349,16 @@ with tab_calc:
                                 if prof_b["last_10"]
                                 else str(prof_b["season_avg"])
                             )
-                            st.session_state["league_avg"] = round(prof_a["season_avg"] + prof_b["season_avg"], 1)
+                            st.session_state["league_avg"] = live_l_avg
                             if prof_a["found_games"] == 0 or prof_b["found_games"] == 0:
                                 st.warning("ESPN не отдаёт детальную статистику фолов по этой лиге — подставлены базовые значения.")
                             else:
-                                st.success(f"Загружено матчей: {sel_home} ({prof_a['found_games']}), {sel_away} ({prof_b['found_games']})!")
+                                league_info = f"по {total_l_games} играм лиги" if total_l_games > 0 else "база"
+                                st.success(
+                                    f"Готово! {sel_home} ({prof_a['found_games']} игр, дома: {prof_a['venue_games']}), "
+                                    f"{sel_away} ({prof_b['found_games']} игр, в гостях: {prof_b['venue_games']}) | "
+                                    f"Среднее лиги: {live_l_avg} ({league_info})"
+                                )
         except Exception as e:
             st.error(f"Ошибка загрузки: {e}")
     else:
