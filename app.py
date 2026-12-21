@@ -356,14 +356,46 @@ def fetch_match_result_espn(league_slug, home_id, away_id, saved_dt_str):
         return None
 
 
+def normalize_history_df(df):
+    for col in FIELDNAMES:
+        if col not in df.columns:
+            if col == "profit":
+                df[col] = 0.0
+            elif col == "result":
+                df[col] = "PENDING"
+            elif col == "actual_fouls":
+                df[col] = None
+            else:
+                df[col] = ""
+    return df[FIELDNAMES].copy()
+
+
 def load_history():
+    if "history_df" in st.session_state:
+        return st.session_state["history_df"]
+
     if os.path.isfile(HISTORY_FILE):
-        return pd.read_csv(HISTORY_FILE)
-    return pd.DataFrame(columns=FIELDNAMES)
+        try:
+            df = pd.read_csv(HISTORY_FILE, encoding="utf-8-sig")
+            df = normalize_history_df(df)
+            st.session_state["history_df"] = df
+            return df
+        except Exception:
+            pass
+
+    empty_df = pd.DataFrame(columns=FIELDNAMES)
+    st.session_state["history_df"] = empty_df
+    return empty_df
 
 
 def save_history_df(df):
-    df.to_csv(HISTORY_FILE, index=False, encoding="utf-8")
+    df = normalize_history_df(df)
+    st.session_state["history_df"] = df
+    try:
+        df.to_csv(HISTORY_FILE, index=False, encoding="utf-8-sig")
+    except Exception:
+        pass
+
 st.title("⚽ Калькулятор тотала фолов (Сезон 2026/2027)")
 
 with st.sidebar:
@@ -497,6 +529,7 @@ with tab_calc:
         st.session_state["home_id"] = ""
         st.session_state["away_id"] = ""
         st.info("Заполните названия команд и статистику вручную в блоке ниже.")
+
     st.subheader("2. Параметры матча")
     c1, c2, c3 = st.columns(3)
     with c1:
@@ -601,15 +634,69 @@ with tab_calc:
             }])
             df = pd.concat([df, new_row], ignore_index=True)
             save_history_df(df)
-            st.success("Ставка сохранена в историю!")
+            st.success("Ставка сохранена в историю! Чтобы сохранить файл на компьютер, скачайте его во вкладке «История и статистика».")
     except ValueError:
         st.error("Проверьте формат ввода последних матчей — укажите числа через пробел.")
+
+
 with tab_hist:
     st.subheader("📜 История ставок и аналитика")
+
+    with st.expander("📂 Загрузить старую таблицу / Скачать обновлённый CSV", expanded=True):
+        col_up, col_dl = st.columns([2, 1])
+
+        uploaded_hist = col_up.file_uploader(
+            "Выберите ваш сохранённый файл истории (.csv)",
+            type=["csv"],
+            key="hist_csv_uploader"
+        )
+        if uploaded_hist is not None:
+            if col_up.button("📥 Загрузить и объединить с текущей историей", use_container_width=True):
+                try:
+                    try:
+                        old_df = pd.read_csv(uploaded_hist, encoding="utf-8-sig")
+                    except UnicodeDecodeError:
+                        uploaded_hist.seek(0)
+                        old_df = pd.read_csv(uploaded_hist, encoding="cp1251")
+
+                    old_df = normalize_history_df(old_df)
+                    curr_df = load_history()
+
+                    if curr_df.empty:
+                        merged_df = old_df
+                    else:
+                        merged_df = pd.concat([old_df, curr_df], ignore_index=True)
+                        merged_df = merged_df.drop_duplicates(
+                            subset=["datetime", "match", "line", "recommendation"],
+                            keep="last"
+                        )
+
+                    save_history_df(merged_df)
+                    st.success(f"Загружено записей: {len(merged_df)}!")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Не удалось прочитать файл: {e}")
+
+        df_for_dl = load_history()
+        col_dl.write("")
+        col_dl.write("")
+        if not df_for_dl.empty:
+            csv_bytes = df_for_dl.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig")
+            col_dl.download_button(
+                label="💾 Скачать таблицу (.csv)",
+                data=csv_bytes,
+                file_name=f"fouls_bets_history_{datetime.now().strftime('%Y-%m-%d')}.csv",
+                mime="text/csv",
+                type="primary",
+                use_container_width=True
+            )
+        else:
+            col_dl.button("💾 Таблица пуста", disabled=True, use_container_width=True)
+
     df_hist = load_history()
 
     if df_hist.empty:
-        st.info("История пока пуста. Сохраните первую ставку во вкладке «Новый расчет».")
+        st.info("История пока пуста. Загрузите свой старый CSV-файл выше или сохраните новую ставку во вкладке «Новый расчет».")
     else:
         pending_mask = df_hist["result"] == "PENDING"
         if pending_mask.any():
@@ -644,14 +731,14 @@ with tab_hist:
 
                 if updated_cnt > 0:
                     save_history_df(df_hist)
-                    st.success(f"Обновлено ставок: {updated_cnt}!")
+                    st.success(f"Обновлено ставок: {updated_cnt}! Не забудьте скачать обновлённый CSV сверху.")
                     st.rerun()
                 else:
                     st.info("Новых завершённых матчей с доступной статистикой фолов пока нет.")
 
         settled = df_hist[df_hist["result"].isin(["WIN", "LOSS", "PUSH"])]
-        total_staked = settled["stake"].sum() if not settled.empty else 0.0
-        total_profit = settled["profit"].sum() if not settled.empty else 0.0
+        total_staked = pd.to_numeric(settled["stake"], errors="coerce").fillna(0).sum() if not settled.empty else 0.0
+        total_profit = pd.to_numeric(settled["profit"], errors="coerce").fillna(0).sum() if not settled.empty else 0.0
         roi = (total_profit / total_staked * 100) if total_staked > 0 else 0.0
         wins = len(settled[settled["result"] == "WIN"])
         losses = len(settled[settled["result"] == "LOSS"])
@@ -669,8 +756,12 @@ with tab_hist:
             "или выберите `WIN / LOSS / PUSH` вручную, затем нажмите «💾 Сохранить ручные правки»."
         )
 
+        df_edit_view = df_hist.copy()
+        df_edit_view["actual_fouls"] = pd.to_numeric(df_edit_view["actual_fouls"], errors="coerce")
+        df_edit_view["profit"] = pd.to_numeric(df_edit_view["profit"], errors="coerce").fillna(0.0)
+
         edited_df = st.data_editor(
-            df_hist,
+            df_edit_view,
             column_config={
                 "league_slug": None,
                 "home_id": None,
@@ -690,8 +781,8 @@ with tab_hist:
         if st.button("💾 Сохранить ручные правки"):
             for idx, row in edited_df.iterrows():
                 res = str(row["result"])
-                st_val = float(row["stake"])
-                line_val = float(row["line"])
+                st_val = float(row["stake"]) if pd.notna(row["stake"]) else 0.0
+                line_val = float(row["line"]) if pd.notna(row["line"]) else 0.0
                 rec_str = str(row["recommendation"])
                 is_over = "OVER" in rec_str
                 odds = float(row["odds_over"]) if is_over else float(row["odds_under"])
@@ -715,5 +806,5 @@ with tab_hist:
                     edited_df.at[idx, "profit"] = 0.0
 
             save_history_df(edited_df)
-            st.success("Изменения сохранены!")
+            st.success("Изменения сохранены! Не забудьте скачать актуальный CSV сверху перед закрытием вкладки.")
             st.rerun()
