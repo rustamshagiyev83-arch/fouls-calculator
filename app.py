@@ -10,7 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 st.set_page_config(page_title="Калькулятор фолов 2026/2027", layout="wide")
 
-HISTORY_FILE = "fouls_bets_history_v4.csv"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+HISTORY_FILE = os.path.join(BASE_DIR, "fouls_bets_history_v4.csv")
 MAX_STAKE_PCT = 4.0
 KELLY_FRACTION = 0.25
 
@@ -111,13 +112,10 @@ LEAGUE_AVG_FOULS = {
     "arg.1": 26.5
 }
 
-ESPN_BASE_URL = "https://espn.com"
-
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 }
 ESPN_BASE_URL = "".join(["https:", "//", "site.api.", "espn", ".com/apis/site/v2/sports/soccer"])
-
 def poisson_pmf(k, lam):
     if lam <= 0:
         return 1.0 if k == 0 else 0.0
@@ -126,7 +124,7 @@ def poisson_pmf(k, lam):
 
 def neg_binom_pmf(k, lam, var):
     p = lam / var
-    r = (lam ** 2) / (var - lam)
+    r = min(10000.0, (lam ** 2) / (var - lam))
     log_coeff = math.lgamma(k + r) - math.lgamma(k + 1) - math.lgamma(r)
     log_prob = log_coeff + r * math.log(p) + k * math.log(1.0 - p)
     return math.exp(log_prob)
@@ -175,7 +173,6 @@ def fetch_teams_espn(league_slug):
                 if t.get("displayName") and t.get("id"):
                     teams[t["displayName"]] = str(t["id"])
     return dict(sorted(teams.items()))
-
 @st.cache_data(ttl=3600)
 def fetch_team_fouls_espn(league_slug, team_id, is_home_target):
     sched_url = f"{ESPN_BASE_URL}/{league_slug}/teams/{team_id}/schedule"
@@ -255,20 +252,6 @@ def fetch_team_fouls_espn(league_slug, team_id, is_home_target):
         "found_games": len(all_committed),
         "venue_games": len(venue_committed)
     }
-FBREF_LEAGUES_MAP = {
-    "eng.1": "https://fbref.com",
-    "eng.2": "https://fbref.com",
-    "esp.1": "https://fbref.com",
-    "ita.1": "https://fbref.com",
-    "ger.1": "https://fbref.com",
-    "fra.1": "https://fbref.com",
-    "ned.1": "https://fbref.com",
-    "por.1": "https://fbref.com",
-    "bra.1": "https://fbref.com",
-    "usa.1": "https://fbref.com",
-    "uefa.champions": "https://fbref.com",
-    "uefa.europa": "https://fbref.com",
-}
 
 @st.cache_data(ttl=43200)
 def fetch_league_table_fbref(league_slug):
@@ -276,7 +259,7 @@ def fetch_league_table_fbref(league_slug):
     if not url:
         return pd.DataFrame()
     try:
-        time.sleep(3.5)
+        time.sleep(2.0)
         resp = requests.get(url, headers=HEADERS, timeout=15)
         if resp.status_code != 200:
             return pd.DataFrame()
@@ -323,7 +306,7 @@ def fetch_season_league_avg(league_slug, fallback_avg):
             date_range = f"{now.year}0101-{now.strftime('%Y%m%d')}"
         else:
             start_year = now.year if now.month >= 7 else now.year - 1
-            date_range = f"{start_year}0801-{now.strftime('%Y%m%d')}"
+            date_range = f"{start_year}0701-{now.strftime('%Y%m%d')}"
 
         sb_url = f"{ESPN_BASE_URL}/{league_slug}/scoreboard"
         resp = requests.get(sb_url, params={"dates": date_range, "limit": 500}, headers=HEADERS, timeout=20)
@@ -370,16 +353,20 @@ def fetch_season_league_avg(league_slug, fallback_avg):
         return fallback_avg, 0
     except Exception:
         return fallback_avg, 0
-
 def fetch_match_result_espn(league_slug, home_id, away_id, saved_dt_str):
-    if not league_slug or not home_id or not away_id or str(league_slug) == "nan":
+    if pd.isna(league_slug) or pd.isna(home_id) or pd.isna(away_id):
         return None
+    l_slug = str(league_slug).strip()
+    h_id_clean = str(home_id).strip().split(".")[0]
+    a_id_clean = str(away_id).strip().split(".")[0]
+
+    if not l_slug or l_slug == "nan" or not h_id_clean or h_id_clean == "nan" or not a_id_clean or a_id_clean == "nan":
+        return None
+
     try:
         saved_date = datetime.strptime(str(saved_dt_str)[:10], "%Y-%m-%d").date()
-        h_id_clean = str(home_id).split(".")[0]
-        a_id_clean = str(away_id).split(".")[0]
 
-        sched_url = f"{ESPN_BASE_URL}/{league_slug}/teams/{h_id_clean}/schedule"
+        sched_url = f"{ESPN_BASE_URL}/{l_slug}/teams/{h_id_clean}/schedule"
         resp = requests.get(sched_url, headers=HEADERS, timeout=15)
         if resp.status_code != 200:
             return None
@@ -407,7 +394,7 @@ def fetch_match_result_espn(league_slug, home_id, away_id, saved_dt_str):
             return None
 
         s_resp = requests.get(
-            f"{ESPN_BASE_URL}/{league_slug}/summary",
+            f"{ESPN_BASE_URL}/{l_slug}/summary",
             params={"event": target_ev_id},
             headers=HEADERS,
             timeout=12
@@ -428,6 +415,7 @@ def fetch_match_result_espn(league_slug, home_id, away_id, saved_dt_str):
         return round(total_fouls, 1) if teams_found == 2 else None
     except Exception:
         return None
+
 def normalize_history_df(df):
     for col in FIELDNAMES:
         if col not in df.columns:
@@ -465,7 +453,6 @@ def save_history_df(df):
         df.to_csv(HISTORY_FILE, index=False, encoding="utf-8-sig")
     except Exception:
         pass
-
 st.title("⚽ Калькулятор тотала фолов (Сезон 2026/2027)")
 
 with st.sidebar:
@@ -535,7 +522,6 @@ with tab_calc:
                             st.session_state["team_b"] = sel_away
                             st.session_state["league_avg"] = live_l_avg
                             st.session_state["ref_avg"] = live_l_avg
-
                             if prof_a["found_games"] > 0 and prof_b["found_games"] > 0:
                                 st.session_state["a_season"] = prof_a["season_avg"]
                                 st.session_state["b_season"] = prof_b["season_avg"]
@@ -804,11 +790,12 @@ with tab_hist:
                             row.get("datetime")
                         )
                         if fouls is not None:
-                            line_val = float(row["line"])
-                            rec_str = str(row["recommendation"])
-                            st_val = float(row["stake"])
+                            line_val = float(row["line"]) if pd.notna(row["line"]) else 0.0
+                            rec_str = str(row["recommendation"]) if pd.notna(row["recommendation"]) else ""
+                            st_val = float(row["stake"]) if pd.notna(row["stake"]) else 0.0
                             is_over = "OVER" in rec_str
-                            odds = float(row["odds_over"]) if is_over else float(row["odds_under"])
+                            odds_raw = row["odds_over"] if is_over else row["odds_under"]
+                            odds = float(odds_raw) if pd.notna(odds_raw) else 1.0
 
                             if fouls == line_val:
                                 res, prof = "PUSH", 0.0
@@ -874,23 +861,29 @@ with tab_hist:
         if st.button("💾 Сохранить ручные правки"):
             edited_df = edited_df.reset_index(drop=True)
             for idx, row in edited_df.iterrows():
-                res = str(row["result"])
-                st_val = float(row["stake"]) if pd.notna(row["stake"]) else 0.0
-                line_val = float(row["line"]) if pd.notna(row["line"]) else 0.0
-                rec_str = str(row["recommendation"])
+                res = str(row["result"]) if pd.notna(row["result"]) and str(row["result"]).strip() != "" else "PENDING"
+                edited_df.at[idx, "result"] = res
+
+                st_val = float(row["stake"]) if pd.notna(row.get("stake")) else 0.0
+                line_val = float(row["line"]) if pd.notna(row.get("line")) else 0.0
+                rec_str = str(row["recommendation"]) if pd.notna(row.get("recommendation")) else ""
                 is_over = "OVER" in rec_str
-                odds = float(row["odds_over"]) if is_over else float(row["odds_under"])
+                odds_raw = row.get("odds_over") if is_over else row.get("odds_under")
+                odds = float(odds_raw) if pd.notna(odds_raw) else 1.0
                 fouls_raw = row.get("actual_fouls")
 
                 if res == "PENDING" and pd.notna(fouls_raw) and str(fouls_raw).strip() != "":
-                    f_val = float(fouls_raw)
-                    if f_val == line_val:
-                        res = "PUSH"
-                    elif (is_over and f_val > line_val) or (not is_over and f_val < line_val):
-                        res = "WIN"
-                    else:
-                        res = "LOSS"
-                    edited_df.at[idx, "result"] = res
+                    try:
+                        f_val = float(fouls_raw)
+                        if f_val == line_val:
+                            res = "PUSH"
+                        elif (is_over and f_val > line_val) or (not is_over and f_val < line_val):
+                            res = "WIN"
+                        else:
+                            res = "LOSS"
+                        edited_df.at[idx, "result"] = res
+                    except ValueError:
+                        pass
 
                 if res == "WIN":
                     edited_df.at[idx, "profit"] = round(st_val * (odds - 1.0), 2)
