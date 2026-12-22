@@ -64,7 +64,6 @@ LEAGUES_MAP = {
     "🇧🇷 Бразилия — Серия А": "bra.1",
     "🇦🇷 Аргентина — Примера": "arg.1"
 }
-
 FBREF_LEAGUES_MAP = {
     "eng.1": "https://fbref.com",
     "eng.2": "https://fbref.com",
@@ -116,6 +115,7 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 }
 ESPN_BASE_URL = "".join(["https:", "//", "site.api.", "espn", ".com/apis/site/v2/sports/soccer"])
+
 def poisson_pmf(k, lam):
     if lam <= 0:
         return 1.0 if k == 0 else 0.0
@@ -173,6 +173,7 @@ def fetch_teams_espn(league_slug):
                 if t.get("displayName") and t.get("id"):
                     teams[t["displayName"]] = str(t["id"])
     return dict(sorted(teams.items()))
+
 @st.cache_data(ttl=3600)
 def fetch_team_fouls_espn(league_slug, team_id, is_home_target):
     sched_url = f"{ESPN_BASE_URL}/{league_slug}/teams/{team_id}/schedule"
@@ -200,7 +201,6 @@ def fetch_team_fouls_espn(league_slug, team_id, is_home_target):
             if s_resp.status_code != 200:
                 return None
             s_data = s_resp.json()
-
             team_fouls, opp_fouls, is_home = None, None, None
             for t_box in s_data.get("boxscore", {}).get("teams", []):
                 t_info = t_box.get("team", {})
@@ -229,11 +229,13 @@ def fetch_team_fouls_espn(league_slug, team_id, is_home_target):
     with ThreadPoolExecutor(max_workers=10) as executor:
         results = list(executor.map(get_game_stats, completed_ids))
 
-    venue_committed, venue_drawn, all_committed = [], [], []
+    venue_committed, venue_drawn, all_committed, all_totals = [], [], [], []
     for item in results:
         if item is not None:
             team_fouls, opp_fouls, is_home = item
             all_committed.append(team_fouls)
+            if opp_fouls is not None:
+                all_totals.append(team_fouls + opp_fouls)
             if is_home == is_home_target:
                 venue_committed.append(team_fouls)
                 if opp_fouls is not None:
@@ -249,6 +251,7 @@ def fetch_team_fouls_espn(league_slug, team_id, is_home_target):
         "season_avg": round(season_avg, 2),
         "drawn_avg": round(drawn_avg, 2),
         "last_10": all_committed[-10:],
+        "last_10_totals": all_totals[-10:],
         "found_games": len(all_committed),
         "venue_games": len(venue_committed)
     }
@@ -353,8 +356,9 @@ def fetch_season_league_avg(league_slug, fallback_avg):
         return fallback_avg, 0
     except Exception:
         return fallback_avg, 0
+
 def fetch_match_result_espn(league_slug, home_id, away_id, saved_dt_str):
-    if pd.isna(league_slug) or pd.isna(home_id) or pd.isna(away_id):
+    if pd.isna(league_slug) or pd.isna(home_id) or pd.isna(away_id) or pd.isna(saved_dt_str):
         return None
     l_slug = str(league_slug).strip()
     h_id_clean = str(home_id).strip().split(".")[0]
@@ -453,6 +457,7 @@ def save_history_df(df):
         df.to_csv(HISTORY_FILE, index=False, encoding="utf-8-sig")
     except Exception:
         pass
+
 st.title("⚽ Калькулятор тотала фолов (Сезон 2026/2027)")
 
 with st.sidebar:
@@ -466,6 +471,7 @@ with st.sidebar:
     )
     st.download_button("📄 Скачать шаблон CSV", sample_csv.encode("utf-8"), "fouls_template.csv", "text/csv")
 
+
 tab_calc, tab_hist = st.tabs(["📊 Новый расчет", "📜 История и статистика"])
 
 with tab_calc:
@@ -475,6 +481,7 @@ with tab_calc:
         "a_season": 12.0, "b_season": 12.0,
         "a_last_str": "12.0", "b_last_str": "12.0",
         "a_drawn": 0.0, "b_drawn": 0.0,
+        "a_totals": [], "b_totals": [],
         "league_avg": 24.0, "ref_avg": 24.0
     }
     for k, v in defaults.items():
@@ -522,11 +529,14 @@ with tab_calc:
                             st.session_state["team_b"] = sel_away
                             st.session_state["league_avg"] = live_l_avg
                             st.session_state["ref_avg"] = live_l_avg
+
                             if prof_a["found_games"] > 0 and prof_b["found_games"] > 0:
                                 st.session_state["a_season"] = prof_a["season_avg"]
                                 st.session_state["b_season"] = prof_b["season_avg"]
                                 st.session_state["a_drawn"] = prof_a["drawn_avg"]
                                 st.session_state["b_drawn"] = prof_b["drawn_avg"]
+                                st.session_state["a_totals"] = prof_a.get("last_10_totals", [])
+                                st.session_state["b_totals"] = prof_b.get("last_10_totals", [])
                                 st.session_state["a_last_str"] = (
                                     " ".join(str(int(x)) for x in prof_a["last_10"])
                                     if prof_a["last_10"]
@@ -544,6 +554,8 @@ with tab_calc:
                                     f"Среднее лиги: {live_l_avg} ({league_info})"
                                 )
                             else:
+                                st.session_state["a_totals"] = []
+                                st.session_state["b_totals"] = []
                                 fb_a = get_team_fbref_fallback(league_slug, sel_home)
                                 fb_b = get_team_fbref_fallback(league_slug, sel_away)
                                 if fb_a and fb_b:
@@ -589,6 +601,8 @@ with tab_calc:
                         st.session_state["league_slug"] = ""
                         st.session_state["home_id"] = ""
                         st.session_state["away_id"] = ""
+                        st.session_state["a_totals"] = []
+                        st.session_state["b_totals"] = []
                         st.session_state["team_a"] = c_home
                         st.session_state["team_b"] = c_away
                         st.session_state["a_season"] = float(row_a["home_fouls"])
@@ -609,6 +623,8 @@ with tab_calc:
         st.session_state["league_slug"] = ""
         st.session_state["home_id"] = ""
         st.session_state["away_id"] = ""
+        st.session_state["a_totals"] = []
+        st.session_state["b_totals"] = []
         st.info("Заполните названия команд и статистику вручную в блоке ниже.")
 
     st.subheader("2. Параметры матча")
@@ -678,6 +694,24 @@ with tab_calc:
         m2.metric(f"Вероятность OVER {line}", f"{p_o*100:.1f}%", f"EV: {ev_o:+.3f}")
         m3.metric(f"Вероятность UNDER {line}", f"{p_u*100:.1f}%", f"EV: {ev_u:+.3f}")
         m4.metric("РЕКОМЕНДАЦИЯ", rec, f"Ставка: {k_pct:.1f}% ({stake:.2f})")
+
+        a_tots = st.session_state.get("a_totals", [])
+        b_tots = st.session_state.get("b_totals", [])
+        if a_tots and b_tots:
+            a_over_cnt = sum(1 for x in a_tots if x > line)
+            b_over_cnt = sum(1 for x in b_tots if x > line)
+            a_under_cnt = sum(1 for x in a_tots if x < line)
+            b_under_cnt = sum(1 for x in b_tots if x < line)
+            total_games = len(a_tots) + len(b_tots)
+            over_pct = (a_over_cnt + b_over_cnt) / total_games * 100
+            under_pct = (a_under_cnt + b_under_cnt) / total_games * 100
+
+            st.info(
+                f"📊 **Тренд по последним матчам (линия {line}):** "
+                f"**OVER** пробивался у хозяев в **{a_over_cnt}/{len(a_tots)}** игр, "
+                f"у гостей в **{b_over_cnt}/{len(b_tots)}** игр (общий тренд OVER: **{over_pct:.0f}%**, "
+                f"UNDER: **{under_pct:.0f}%**)."
+            )
 
         if rec != "SKIP" and st.button("💾 Сохранить ставку в историю", type="primary"):
             df = load_history()
