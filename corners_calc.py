@@ -9,6 +9,7 @@ import difflib
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 
+# Требуется streamlit >= 1.30 (для скрытия колонок через None в st.data_editor)
 st.set_page_config(page_title="Калькулятор угловых 2026/2027", layout="wide")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -16,7 +17,7 @@ HISTORY_FILE = os.path.join(BASE_DIR, "corners_bets_history_v1.csv")
 MAX_STAKE_PCT = 4.0
 KELLY_FRACTION = 0.25
 
-FIELDNAMES = [
+FIELDNAMES = (
     "datetime", "league_slug", "home_id", "away_id", "match", "match_context",
     "line", "odds_over", "odds_under",
     "a_home_season", "b_away_season", "a_last", "b_last", "weight_last",
@@ -24,7 +25,7 @@ FIELDNAMES = [
     "p_over", "p_push", "p_under",
     "ev_over", "ev_under", "recommendation", "kelly_pct",
     "stake", "actual_corners", "result", "profit"
-]
+)
 
 NUMERIC_COLS = {
     "line", "odds_over", "odds_under", "a_home_season", "b_away_season",
@@ -72,27 +73,30 @@ LEAGUES_MAP = {
     "🇧🇷 Бразилия — Серия А": "bra.1",
     "🇦🇷 Аргентина — Примера": "arg.1"
 }
-FBREF_LEAGUES_MAP = {
-    "eng.1": "https://fbref.com",
-    "eng.2": "https://fbref.com",
-    "eng.3": "https://fbref.com",
-    "eng.4": "https://fbref.com",
-    "esp.1": "https://fbref.com",
-    "esp.2": "https://fbref.com",
-    "ita.1": "https://fbref.com",
-    "ita.2": "https://fbref.com",
-    "ger.1": "https://fbref.com",
-    "ger.2": "https://fbref.com",
-    "ger.3": "https://fbref.com",
-    "fra.1": "https://fbref.com",
-    "fra.2": "https://fbref.com",
-    "ned.1": "https://fbref.com",
-    "por.1": "https://fbref.com",
-    "bra.1": "https://fbref.com",
-    "usa.1": "https://fbref.com",
-    "uefa.champions": "https://fbref.com",
-    "uefa.europa": "https://fbref.com",
+
+_FB_BASE = "https://fbref.com"
+_FB_PATHS = {
+    "eng.1": "9/Premier-League-Stats",
+    "eng.2": "10/Championship-Stats",
+    "eng.3": "15/League-One-Stats",
+    "eng.4": "16/League-Two-Stats",
+    "esp.1": "12/La-Liga-Stats",
+    "esp.2": "17/Segunda-Division-Stats",
+    "ita.1": "11/Serie-A-Stats",
+    "ita.2": "18/Serie-B-Stats",
+    "ger.1": "20/Bundesliga-Stats",
+    "ger.2": "33/2-Bundesliga-Stats",
+    "ger.3": "59/3-Liga-Stats",
+    "fra.1": "13/Ligue-1-Stats",
+    "fra.2": "60/Ligue-2-Stats",
+    "ned.1": "23/Eredivisie-Stats",
+    "por.1": "32/Primeira-Liga-Stats",
+    "bra.1": "24/Serie-A-Stats",
+    "usa.1": "22/Major-League-Soccer-Stats",
+    "uefa.champions": "8/Champions-League-Stats",
+    "uefa.europa": "19/Europa-League-Stats",
 }
+FBREF_LEAGUES_MAP = {k: _FB_BASE + v for k, v in _FB_PATHS.items()}
 
 CALENDAR_LEAGUES = {"usa.1", "bra.1", "arg.1", "jpn.1", "nor.1", "swe.1"}
 
@@ -126,10 +130,6 @@ LEAGUE_AVG_CORNERS = {
     "arg.1": 9.9
 }
 
-# Эмпирические множители сценария на ОБЩИЙ тотал матча (не только на фаворита):
-# - Фаворит дома (+10%): территориальная осада и навесы хозяев перекрывают просадку угловых у гостей.
-# - Фаворит в гостях (+6%): открытая встречная игра на высоких скоростях без глубокого автобуса.
-# - Закрытый матч (-8%): низкий темп и борьба в центре поля снижают число прострелов и блокировок.
 CONTEXT_FACTORS = {
     "⚖️ Равный матч (без поправки)": 1.00,
     "🔥 Явный фаворит дома (давление на ворота гостей)": 1.10,
@@ -142,7 +142,7 @@ CORNER_STAT_KEYS = ("wonCorners", "cornerKicks", "corners")
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 }
-ESPN_BASE_URL = "".join(["https:", "//", "site.api.", "espn", ".com/apis/site/v2/sports/soccer"])
+ESPN_BASE_URL = "".join(("https:", "//", "site.api.", "espn", ".com/apis/site/v2/sports/soccer"))
 
 
 def poisson_pmf(k, lam):
@@ -153,8 +153,6 @@ def poisson_pmf(k, lam):
 
 
 def neg_binom_pmf(k, lam, var):
-    # Защита от численной нестабильности: при дисперсии близкой к среднему (var <= 1.05 * lam)
-    # параметр формы r уходит в бесконечность, поэтому безопасно переходим к Пуассону.
     if var is None or var <= lam * 1.05:
         return poisson_pmf(k, lam)
     p = lam / var
@@ -189,38 +187,40 @@ def calculate_probabilities(lam, line, var=None):
 
 
 def ev_with_push(p_win, p_lose, odds):
-    # Для целых линий p_win + p_lose + p_push = 1. При возврате (push) выплата = 0,
-    # поэтому слагаемое p_push * 0 сокращается, оставляя p_win * (odds - 1) - p_lose.
     return p_win * (odds - 1.0) - p_lose
 
 
 def kelly_with_push(p_win, p_lose, odds):
-    # Аналогично EV: условная оптимизация Келли при наличии возврата (push) сводится к формуле
-    # (p_win * b - p_lose) / b, где p_push неявно уменьшает оба слагаемых через p_win + p_lose = 1 - p_push.
     b = odds - 1.0
     return max(0.0, (p_win * b - p_lose) / b) if b > 0 else 0.0
+
 @st.cache_data(ttl=86400)
 def fetch_teams_espn(league_slug):
-    url = f"{ESPN_BASE_URL}/{league_slug}/teams"
-    resp = requests.get(url, headers=HEADERS, timeout=15)
-    resp.raise_for_status()
-    data = resp.json()
-    teams = {}
-    sports = data.get("sports", [])
-    if sports:
-        leagues = sports[0].get("leagues", [])
-        if leagues:
-            for item in leagues[0].get("teams", []):
-                t = item.get("team", {})
+    try:
+        url = f"{ESPN_BASE_URL}/{league_slug}/teams"
+        resp = requests.get(url, headers=HEADERS, timeout=12)
+        if resp.status_code != 200:
+            return {}, f"ESPN вернул статус HTTP {resp.status_code} при загрузке списка команд"
+        data = resp.json()
+        teams = {}
+        sports = data.get("sports", ())
+        if sports:
+            leagues = sports[0].get("leagues", ())
+            if leagues:
+                for item in leagues[0].get("teams", ()):
+                    t = item.get("team", {})
+                    if t.get("displayName") and t.get("id"):
+                        teams[t.get("displayName")] = str(t.get("id"))
+        if not teams and "teams" in data:
+            for item in data.get("teams", ()):
+                t = item.get("team", item)
                 if t.get("displayName") and t.get("id"):
-                    teams[t["displayName"]] = str(t["id"])
-    # Резервный разбор корневого ключа teams для нестандартных турниров ESPN
-    if not teams and "teams" in data:
-        for item in data.get("teams", []):
-            t = item.get("team", item)
-            if t.get("displayName") and t.get("id"):
-                teams[t["displayName"]] = str(t["id"])
-    return dict(sorted(teams.items()))
+                    teams[t.get("displayName")] = str(t.get("id"))
+        if not teams:
+            return {}, "ESPN вернул пустой список команд для выбранного турнира"
+        return dict(sorted(teams.items())), None
+    except Exception as e:
+        return {}, f"ошибка сети при запросе команд ESPN: {e}"
 
 
 @st.cache_data(ttl=3600)
@@ -228,18 +228,16 @@ def fetch_team_corners_espn(league_slug, team_id, is_home_target):
     sched_url = f"{ESPN_BASE_URL}/{league_slug}/teams/{team_id}/schedule"
     resp = requests.get(sched_url, headers=HEADERS, timeout=15)
     resp.raise_for_status()
-    events = resp.json().get("events", [])
+    events = resp.json().get("events", ())
     events = sorted(events, key=lambda x: x.get("date", ""))
 
     is_uefa = league_slug.startswith("uefa.")
-    completed_ids = []
+    completed_ids = list()
     for ev in events:
-        comps = ev.get("competitions", [])
+        comps = ev.get("competitions", ())
         if not comps or not comps[0].get("status", {}).get("type", {}).get("completed"):
             continue
         ev_league = ev.get("league", {}).get("slug", league_slug)
-        # Для еврокубков отсеиваем внутренние чемпионаты, оставляя только турниры УЕФА;
-        # для национальных лиг требуем точного совпадения слага лиги.
         if is_uefa:
             if not str(ev_league).startswith("uefa."):
                 continue
@@ -251,18 +249,18 @@ def fetch_team_corners_espn(league_slug, team_id, is_home_target):
     def get_game_stats(ev_id):
         try:
             sum_url = f"{ESPN_BASE_URL}/{league_slug}/summary"
-            s_resp = requests.get(sum_url, params={"event": ev_id}, headers=HEADERS, timeout=12)
+            s_resp = requests.get(sum_url, params={"event": ev_id}, headers=HEADERS, timeout=10)
             if s_resp.status_code != 200:
                 return None
             s_data = s_resp.json()
             team_corners, opp_corners, is_home = None, None, None
-            for t_box in s_data.get("boxscore", {}).get("teams", []):
+            for t_box in s_data.get("boxscore", {}).get("teams", ()):
                 t_info = t_box.get("team", {})
                 tid = str(t_info.get("id"))
                 home_away = t_box.get("homeAway", "")
 
                 corners_val = None
-                for stat in t_box.get("statistics", []):
+                for stat in t_box.get("statistics", ()):
                     if stat.get("name") in CORNER_STAT_KEYS:
                         try:
                             corners_val = float(stat.get("displayValue", 0))
@@ -284,15 +282,13 @@ def fetch_team_corners_espn(league_slug, team_id, is_home_target):
     with ThreadPoolExecutor(max_workers=10) as executor:
         results = list(executor.map(get_game_stats, completed_ids))
 
-    venue_for, venue_against, all_for, all_totals = [], [], [], []
+    venue_for, venue_against, all_for, all_totals = list(), list(), list(), list()
     for item in results:
         if item is not None:
             team_corners, opp_corners, is_home = item
             all_for.append(team_corners)
             if opp_corners is not None:
                 all_totals.append(team_corners + opp_corners)
-            # Фильтруем строго по фактору поля (домашние для хозяев, выездные для гостей),
-            # так как профиль подачи и допущенных угловых дома и на выезде существенно различается.
             if is_home == is_home_target:
                 venue_for.append(team_corners)
                 if opp_corners is not None:
@@ -312,6 +308,7 @@ def fetch_team_corners_espn(league_slug, team_id, is_home_target):
         "found_games": len(all_for),
         "venue_games": len(venue_for)
     }
+
 @st.cache_data(ttl=43200)
 def fetch_league_table_fbref(league_slug):
     url = FBREF_LEAGUES_MAP.get(league_slug)
@@ -330,17 +327,16 @@ def fetch_league_table_fbref(league_slug):
         for df in tables:
             if isinstance(df.columns, pd.MultiIndex):
                 df.columns = df.columns.droplevel(0)
-            # Проверяем наличие MP и Min, чтобы не спутать основную таблицу с вратарской/ударной
             if {"Squad", "90s", "CK", "MP", "Min"}.issubset(df.columns):
-                res = df[["Squad", "90s", "CK"]].copy()
-                res = res[res["Squad"] != "Squad"]
-                for col in ["90s", "CK"]:
-                    res[col] = pd.to_numeric(res[col], errors="coerce")
-                res = res.dropna(subset=["90s", "CK"])
-                res = res[res["90s"] > 0]
+                res = df.loc[:, ("Squad", "90s", "CK")].copy()
+                res = res[res.get("Squad") != "Squad"]
+                for col in ("90s", "CK"):
+                    res[col] = pd.to_numeric(res.get(col), errors="coerce")
+                res = res.dropna(subset=("90s", "CK"))
+                res = res[res.get("90s") > 0]
                 if not res.empty:
-                    res["corners_avg"] = (res["CK"] / res["90s"]).round(2)
-                    return res.drop_duplicates(subset=["Squad"], keep="first"), None
+                    res["corners_avg"] = (res.get("CK") / res.get("90s")).round(2)
+                    return res.drop_duplicates(subset=("Squad",), keep="first"), None
         return pd.DataFrame(), "на странице FBref не найдена таблица с колонками CK / MP / Min"
     except Exception as e:
         return pd.DataFrame(), f"ошибка парсинга FBref: {e}"
@@ -350,16 +346,16 @@ def get_team_fbref_fallback(league_slug, team_name):
     df, err_reason = fetch_league_table_fbref(league_slug)
     if df.empty:
         return None, err_reason
-    squads = df["Squad"].astype(str).tolist()
+    squads = df.get("Squad").astype(str).tolist()
     matches = difflib.get_close_matches(team_name, squads, n=1, cutoff=0.45)
     if not matches:
         return None, f"команда «{team_name}» не найдена в таблице FBref"
-    row = df[df["Squad"] == matches[0]].iloc[0]
+    row = df[df.get("Squad") == matches[0]].iloc[0]
     return {
         "matched_name": matches[0],
-        "season_avg": float(row["corners_avg"]),
+        "season_avg": float(row.get("corners_avg")),
         "conceded_avg": 0.0,
-        "games": int(round(row["90s"]))
+        "games": int(round(row.get("90s")))
     }, None
 
 
@@ -371,7 +367,7 @@ def _build_month_ranges(league_slug):
         start_year = now.year if now.month >= 7 else now.year - 1
         start_month = 7
 
-    ranges = []
+    ranges = list()
     y, m = start_year, start_month
     while (y, m) <= (now.year, now.month):
         last_day = calendar.monthrange(y, m)[1]
@@ -383,27 +379,32 @@ def _build_month_ranges(league_slug):
             y += 1
     return ranges
 
-
 @st.cache_data(ttl=604800)
 def fetch_season_league_avg(league_slug):
     fallback_avg = LEAGUE_AVG_CORNERS.get(league_slug, 10.0)
     try:
         month_ranges = _build_month_ranges(league_slug)
         sb_url = f"{ESPN_BASE_URL}/{league_slug}/scoreboard"
-        completed_ids = []
 
-        # Запрашиваем scoreboard помесячно с limit=1000, сохраняя хронологический порядок
-        for date_range in month_ranges:
-            resp = requests.get(sb_url, params={"dates": date_range, "limit": 1000}, headers=HEADERS, timeout=12)
-            if resp.status_code != 200:
-                continue
-            events = resp.json().get("events", [])
-            for ev in events:
-                if ev.get("competitions", [{}])[0].get("status", {}).get("type", {}).get("completed"):
-                    if ev.get("id"):
-                        completed_ids.append(ev["id"])
+        def fetch_month_ids(date_range):
+            try:
+                resp = requests.get(sb_url, params={"dates": date_range, "limit": 1000}, headers=HEADERS, timeout=8)
+                if resp.status_code != 200:
+                    return list()
+                ids = list()
+                for ev in resp.json().get("events", ()):
+                    comps = ev.get("competitions", ({},))
+                    if comps and comps[0].get("status", {}).get("type", {}).get("completed"):
+                        if ev.get("id"):
+                            ids.append(ev.get("id"))
+                return ids
+            except Exception:
+                return list()
 
-        completed_ids = list(dict.fromkeys(completed_ids))
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            month_results = list(executor.map(fetch_month_ids, month_ranges))
+
+        completed_ids = list(dict.fromkeys(ev_id for sub in month_results for ev_id in sub))
         if len(completed_ids) < 10:
             return fallback_avg, 0
 
@@ -413,13 +414,13 @@ def fetch_season_league_avg(league_slug):
                     f"{ESPN_BASE_URL}/{league_slug}/summary",
                     params={"event": ev_id},
                     headers=HEADERS,
-                    timeout=10
+                    timeout=8
                 )
                 if s_resp.status_code != 200:
                     return None
                 match_corners, teams_cnt = 0.0, 0
-                for t_box in s_resp.json().get("boxscore", {}).get("teams", []):
-                    for stat in t_box.get("statistics", []):
+                for t_box in s_resp.json().get("boxscore", {}).get("teams", ()):
+                    for stat in t_box.get("statistics", ()):
                         if stat.get("name") in CORNER_STAT_KEYS:
                             try:
                                 match_corners += float(stat.get("displayValue", 0))
@@ -470,24 +471,23 @@ def fetch_match_result_espn(league_slug, home_id, away_id, saved_dt_str):
             return None
 
         sched_url = f"{ESPN_BASE_URL}/{l_slug}/teams/{h_id_clean}/schedule"
-        resp = requests.get(sched_url, headers=HEADERS, timeout=15)
+        resp = requests.get(sched_url, headers=HEADERS, timeout=12)
         if resp.status_code != 200:
             return None
 
         target_ev_id = None
-        for ev in resp.json().get("events", []):
-            comps = ev.get("competitions", [])
+        for ev in resp.json().get("events", ()):
+            comps = ev.get("competitions", ())
             if not comps or not comps[0].get("status", {}).get("type", {}).get("completed"):
                 continue
 
             ev_date_str = ev.get("date", "")[:10]
             if ev_date_str:
                 ev_date = datetime.strptime(ev_date_str, "%Y-%m-%d").date()
-                # Окно ±7 дней покрывает ранние расчёты до матча и переносы игр на несколько дней
-                if abs((ev_date - saved_date).days) > 7:
+                if abs((ev_date - saved_date).days) > 10:
                     continue
 
-            competitors = comps[0].get("competitors", [])
+            competitors = comps[0].get("competitors", ())
             h_match = any(str(c.get("team", {}).get("id")) == h_id_clean and c.get("homeAway") == "home" for c in competitors)
             a_match = any(str(c.get("team", {}).get("id")) == a_id_clean and c.get("homeAway") == "away" for c in competitors)
             if h_match and a_match:
@@ -501,14 +501,14 @@ def fetch_match_result_espn(league_slug, home_id, away_id, saved_dt_str):
             f"{ESPN_BASE_URL}/{l_slug}/summary",
             params={"event": target_ev_id},
             headers=HEADERS,
-            timeout=12
+            timeout=10
         )
         if s_resp.status_code != 200:
             return None
 
         total_corners, teams_found = 0.0, 0
-        for t_box in s_resp.json().get("boxscore", {}).get("teams", []):
-            for stat in t_box.get("statistics", []):
+        for t_box in s_resp.json().get("boxscore", {}).get("teams", ()):
+            for stat in t_box.get("statistics", ()):
                 if stat.get("name") in CORNER_STAT_KEYS:
                     try:
                         total_corners += float(stat.get("displayValue", 0))
@@ -520,8 +520,11 @@ def fetch_match_result_espn(league_slug, home_id, away_id, saved_dt_str):
         return round(total_corners, 1) if teams_found == 2 else None
     except Exception:
         return None
+
 def set_flash(level, msg):
-    queue = st.session_state.setdefault("flash_queue", [])
+    if "flash_queue" not in st.session_state:
+        st.session_state.flash_queue = list()
+    queue = st.session_state.flash_queue
     if (level, msg) not in queue:
         queue.append((level, msg))
 
@@ -539,39 +542,43 @@ def normalize_history_df(df):
                 df[col] = ""
         else:
             if col == "actual_corners":
-                df[col] = pd.to_numeric(df[col], errors="coerce")
+                df[col] = pd.to_numeric(df.get(col), errors="coerce")
             elif col in NUMERIC_COLS:
-                df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+                df[col] = pd.to_numeric(df.get(col), errors="coerce").fillna(0.0)
             elif col == "result":
-                s = df[col].astype(object).where(df[col].notna(), "PENDING").astype(str)
+                col_s = df.get(col)
+                s = col_s.astype(object).where(col_s.notna(), "PENDING").astype(str)
                 df[col] = s.replace({"nan": "PENDING", "<NA>": "PENDING", "None": "PENDING", "": "PENDING"})
             else:
-                s = df[col].astype(object).where(df[col].notna(), "").astype(str)
+                col_s = df.get(col)
+                s = col_s.astype(object).where(col_s.notna(), "").astype(str)
                 df[col] = s.replace({"nan": "", "<NA>": "", "None": ""})
-    return df[FIELDNAMES].copy()
+    return df.loc[:, FIELDNAMES].copy()
 
 
 def load_history():
     if "history_df" in st.session_state:
-        return st.session_state["history_df"]
+        return st.session_state.history_df
 
     if os.path.isfile(HISTORY_FILE):
         try:
             df = pd.read_csv(HISTORY_FILE, encoding="utf-8-sig")
             df = normalize_history_df(df)
-            st.session_state["history_df"] = df
+            st.session_state.history_df = df
             return df
         except Exception as e:
             set_flash("warning", f"Не удалось прочитать локальный файл истории: {e}")
 
     empty_df = normalize_history_df(pd.DataFrame(columns=FIELDNAMES))
-    st.session_state["history_df"] = empty_df
+    st.session_state.history_df = empty_df
     return empty_df
 
 
 def save_history_df(df):
     df = normalize_history_df(df)
-    st.session_state["history_df"] = df
+    for col in ("stake", "profit", "kelly_pct"):
+        df[col] = df.get(col).round(2)
+    st.session_state.history_df = df
     try:
         df.to_csv(HISTORY_FILE, index=False, encoding="utf-8-sig")
     except Exception as e:
@@ -581,13 +588,14 @@ def save_history_df(df):
 st.title("🚩 Калькулятор тотала угловых (Сезон 2026/2027)")
 
 if "flash_queue" in st.session_state:
-    for level, msg in st.session_state.pop("flash_queue"):
+    while st.session_state.flash_queue:
+        level, msg = st.session_state.flash_queue.pop(0)
         {"success": st.success, "info": st.info, "warning": st.warning, "error": st.error}.get(level, st.info)(msg)
 
 with st.sidebar:
     st.header("📁 Своя база (CSV)")
     st.caption("Для редких лиг загрузите CSV со столбцами: team, home_corners, away_corners, home_conceded, away_conceded, last_5")
-    uploaded_csv = st.file_uploader("Загрузить таблицу угловых", type=["csv"])
+    uploaded_csv = st.file_uploader("Загрузить таблицу угловых", type=("csv",))
     sample_csv = (
         "team,home_corners,away_corners,home_conceded,away_conceded,last_5\n"
         "Team A,6.2,4.8,4.1,5.3,7 5 6 8 4\n"
@@ -600,7 +608,8 @@ with st.sidebar:
         set_flash("info", "Кэш данных очищен — при следующем запросе статистика загрузится заново.")
         st.rerun()
 
-tab_calc, tab_hist = st.tabs(["📊 Новый расчет", "📜 История и статистика"])
+tab_calc, tab_hist = st.tabs(("📊 Новый расчет", "📜 История и статистика"))
+
 with tab_calc:
     defaults = {
         "team_a": "Home Team", "team_b": "Away Team",
@@ -608,22 +617,22 @@ with tab_calc:
         "a_season": 5.5, "b_season": 4.5,
         "a_last_str": "5.5", "b_last_str": "4.5",
         "a_conceded": 0.0, "b_conceded": 0.0,
-        "a_totals": [], "b_totals": [],
+        "a_totals": list(), "b_totals": list(),
         "league_avg": 10.0,
         "match_context": "⚖️ Равный матч (без поправки)"
     }
     for k, v in defaults.items():
         if k not in st.session_state:
-            st.session_state[k] = v
+            setattr(st.session_state, k, v)
 
     st.subheader("1. Источник статистики (Сезон 2026/2027)")
     source_mode = st.radio(
         "Выберите способ ввода:",
-        [
+        (
             "🌐 Автозагрузка онлайн (ESPN + резерв FBref)",
             "📁 Из загруженного CSV-файла",
             "✍️ Ручной ввод данных"
-        ],
+        ),
         horizontal=True
     )
 
@@ -631,12 +640,14 @@ with tab_calc:
         try:
             selected_league_name = st.selectbox("Выберите лигу", list(LEAGUES_MAP.keys()))
             st.caption("ℹ️ Основной источник — ESPN API. Резервный парсинг FBref может быть недоступен из-за защиты Cloudflare.")
-            league_slug = LEAGUES_MAP[selected_league_name]
-            teams = fetch_teams_espn(league_slug)
-            if not teams:
+            league_slug = LEAGUES_MAP.get(selected_league_name, "eng.1")
+            teams, teams_err = fetch_teams_espn(league_slug)
+            if teams_err:
+                st.warning(f"Не удалось получить команды лиги: {teams_err}. Используйте загрузку CSV или ручной ввод.")
+            elif not teams:
                 st.warning("Список команд для этой лиги временно недоступен.")
             else:
-                col_t1, col_t2, col_btn = st.columns([2, 2, 1])
+                col_t1, col_t2, col_btn = st.columns((2, 2, 1))
                 sel_home = col_t1.selectbox("Хозяева (Команда A)", list(teams.keys()), index=0)
                 sel_away = col_t2.selectbox("Гости (Команда B)", list(teams.keys()), index=min(1, len(teams) - 1))
                 col_btn.write("")
@@ -646,66 +657,68 @@ with tab_calc:
                         st.warning("Выберите разные команды.")
                     else:
                         with st.spinner("Собираем статистику угловых команд и лиги..."):
-                            prof_a = fetch_team_corners_espn(league_slug, teams[sel_home], True)
-                            prof_b = fetch_team_corners_espn(league_slug, teams[sel_away], False)
+                            prof_a = fetch_team_corners_espn(league_slug, teams.get(sel_home), True)
+                            prof_b = fetch_team_corners_espn(league_slug, teams.get(sel_away), False)
                             live_l_avg, total_l_games = fetch_season_league_avg(league_slug)
 
-                            st.session_state["league_slug"] = league_slug
-                            st.session_state["home_id"] = teams[sel_home]
-                            st.session_state["away_id"] = teams[sel_away]
-                            st.session_state["team_a"] = sel_home
-                            st.session_state["team_b"] = sel_away
-                            st.session_state["league_avg"] = live_l_avg
+                            st.session_state.league_slug = league_slug
+                            st.session_state.home_id = teams.get(sel_home, "")
+                            st.session_state.away_id = teams.get(sel_away, "")
+                            st.session_state.team_a = sel_home
+                            st.session_state.team_b = sel_away
+                            st.session_state.league_avg = live_l_avg
 
-                            if prof_a["found_games"] > 0 and prof_b["found_games"] > 0:
-                                st.session_state["a_season"] = prof_a["season_avg"]
-                                st.session_state["b_season"] = prof_b["season_avg"]
-                                st.session_state["a_conceded"] = prof_a["conceded_avg"]
-                                st.session_state["b_conceded"] = prof_b["conceded_avg"]
-                                st.session_state["a_totals"] = prof_a.get("last_10_totals", [])
-                                st.session_state["b_totals"] = prof_b.get("last_10_totals", [])
-                                st.session_state["a_last_str"] = (
-                                    " ".join(str(int(x)) for x in prof_a["last_10"])
-                                    if prof_a["last_10"]
-                                    else str(prof_a["season_avg"])
+                            if prof_a.get("found_games", 0) > 0 and prof_b.get("found_games", 0) > 0:
+                                st.session_state.a_season = prof_a.get("season_avg", 5.0)
+                                st.session_state.b_season = prof_b.get("season_avg", 5.0)
+                                st.session_state.a_conceded = prof_a.get("conceded_avg", 0.0)
+                                st.session_state.b_conceded = prof_b.get("conceded_avg", 0.0)
+                                st.session_state.a_totals = prof_a.get("last_10_totals", list())
+                                st.session_state.b_totals = prof_b.get("last_10_totals", list())
+                                st.session_state.a_last_str = (
+                                    " ".join(str(int(x)) for x in prof_a.get("last_10", ()))
+                                    if prof_a.get("last_10")
+                                    else str(prof_a.get("season_avg", 5.0))
                                 )
-                                st.session_state["b_last_str"] = (
-                                    " ".join(str(int(x)) for x in prof_b["last_10"])
-                                    if prof_b["last_10"]
-                                    else str(prof_b["season_avg"])
+                                st.session_state.b_last_str = (
+                                    " ".join(str(int(x)) for x in prof_b.get("last_10", ()))
+                                    if prof_b.get("last_10")
+                                    else str(prof_b.get("season_avg", 5.0))
                                 )
                                 league_info = f"по {total_l_games} играм лиги" if total_l_games > 0 else "база"
                                 set_flash(
                                     "success",
-                                    f"Готово (ESPN)! {sel_home} ({prof_a['found_games']} игр, дома: {prof_a['venue_games']}), "
-                                    f"{sel_away} ({prof_b['found_games']} игр, в гостях: {prof_b['venue_games']}) | "
+                                    f"Готово (ESPN)! {sel_home} ({prof_a.get('found_games')} игр, дома: {prof_a.get('venue_games')}), "
+                                    f"{sel_away} ({prof_b.get('found_games')} игр, в гостях: {prof_b.get('venue_games')}) | "
                                     f"Среднее лиги: {live_l_avg} ({league_info})"
                                 )
+
                             else:
-                                st.session_state["a_totals"] = []
-                                st.session_state["b_totals"] = []
+                                st.session_state.a_totals = list()
+                                st.session_state.b_totals = list()
                                 fb_a, err_a = get_team_fbref_fallback(league_slug, sel_home)
                                 fb_b, err_b = get_team_fbref_fallback(league_slug, sel_away)
                                 if fb_a and fb_b:
-                                    st.session_state["a_season"] = fb_a["season_avg"]
-                                    st.session_state["b_season"] = fb_b["season_avg"]
-                                    st.session_state["a_conceded"] = 0.0
-                                    st.session_state["b_conceded"] = 0.0
-                                    st.session_state["a_last_str"] = str(fb_a["season_avg"])
-                                    st.session_state["b_last_str"] = str(fb_b["season_avg"])
+                                    st.session_state.a_season = fb_a.get("season_avg", 5.0)
+                                    st.session_state.b_season = fb_b.get("season_avg", 5.0)
+                                    st.session_state.a_conceded = 0.0
+                                    st.session_state.b_conceded = 0.0
+                                    st.session_state.a_last_str = str(fb_a.get("season_avg", 5.0))
+                                    st.session_state.b_last_str = str(fb_b.get("season_avg", 5.0))
                                     set_flash(
                                         "info",
-                                        f"Данные загружены из резервного источника FBref (общие средние за сезон, без допущенных): "
-                                        f"{fb_a['matched_name']} ({fb_a['games']} игр) и {fb_b['matched_name']} ({fb_b['games']} игр)."
+                                        f"Данные загружены из резервного источника FBref (повезло — Cloudflare пропустил; "
+                                        f"общие средние за сезон без допущенных): "
+                                        f"{fb_a.get('matched_name')} ({fb_a.get('games')} игр) и {fb_b.get('matched_name')} ({fb_b.get('games')} игр)."
                                     )
                                 else:
                                     reason = err_a or err_b or "нет данных"
-                                    st.session_state["a_season"] = prof_a["season_avg"]
-                                    st.session_state["b_season"] = prof_b["season_avg"]
-                                    st.session_state["a_conceded"] = 0.0
-                                    st.session_state["b_conceded"] = 0.0
-                                    st.session_state["a_last_str"] = str(prof_a["season_avg"])
-                                    st.session_state["b_last_str"] = str(prof_b["season_avg"])
+                                    st.session_state.a_season = prof_a.get("season_avg", 5.0)
+                                    st.session_state.b_season = prof_b.get("season_avg", 5.0)
+                                    st.session_state.a_conceded = 0.0
+                                    st.session_state.b_conceded = 0.0
+                                    st.session_state.a_last_str = str(prof_a.get("season_avg", 5.0))
+                                    st.session_state.b_last_str = str(prof_b.get("season_avg", 5.0))
                                     set_flash(
                                         "warning",
                                         f"ESPN не отдал детальную статистику угловых, а резерв FBref недоступен ({reason}) — подставлены базовые значения."
@@ -723,30 +736,30 @@ with tab_calc:
                 if not required_cols.issubset(custom_df.columns):
                     st.error(f"В CSV отсутствуют обязательные колонки: {', '.join(required_cols - set(custom_df.columns))}")
                 else:
-                    c_teams = custom_df["team"].astype(str).tolist()
-                    col_c1, col_c2, col_cbtn = st.columns([2, 2, 1])
+                    c_teams = custom_df.get("team").astype(str).tolist()
+                    col_c1, col_c2, col_cbtn = st.columns((2, 2, 1))
                     c_home = col_c1.selectbox("Хозяева из CSV", c_teams, index=0)
                     c_away = col_c2.selectbox("Гости из CSV", c_teams, index=min(1, len(c_teams) - 1))
                     col_cbtn.write("")
                     col_cbtn.write("")
                     if col_cbtn.button("📥 Подставить из CSV", use_container_width=True):
-                        row_a = custom_df[custom_df["team"] == c_home].iloc[0]
-                        row_b = custom_df[custom_df["team"] == c_away].iloc[0]
-                        l_avg_csv = round(float(row_a["home_corners"]) + float(row_b["away_corners"]), 1)
-                        st.session_state["league_slug"] = ""
-                        st.session_state["home_id"] = ""
-                        st.session_state["away_id"] = ""
-                        st.session_state["a_totals"] = []
-                        st.session_state["b_totals"] = []
-                        st.session_state["team_a"] = c_home
-                        st.session_state["team_b"] = c_away
-                        st.session_state["a_season"] = float(row_a["home_corners"])
-                        st.session_state["b_season"] = float(row_b["away_corners"])
-                        st.session_state["a_conceded"] = float(row_a.get("home_conceded", 0.0) or 0.0)
-                        st.session_state["b_conceded"] = float(row_b.get("away_conceded", 0.0) or 0.0)
-                        st.session_state["a_last_str"] = str(row_a.get("last_5", row_a["home_corners"]))
-                        st.session_state["b_last_str"] = str(row_b.get("last_5", row_b["away_corners"]))
-                        st.session_state["league_avg"] = l_avg_csv
+                        row_a = custom_df[custom_df.get("team") == c_home].iloc[0]
+                        row_b = custom_df[custom_df.get("team") == c_away].iloc[0]
+                        l_avg_csv = round(float(row_a.get("home_corners")) + float(row_b.get("away_corners")), 1)
+                        st.session_state.league_slug = ""
+                        st.session_state.home_id = ""
+                        st.session_state.away_id = ""
+                        st.session_state.a_totals = list()
+                        st.session_state.b_totals = list()
+                        st.session_state.team_a = c_home
+                        st.session_state.team_b = c_away
+                        st.session_state.a_season = float(row_a.get("home_corners"))
+                        st.session_state.b_season = float(row_b.get("away_corners"))
+                        st.session_state.a_conceded = float(row_a.get("home_conceded", 0.0) or 0.0)
+                        st.session_state.b_conceded = float(row_b.get("away_conceded", 0.0) or 0.0)
+                        st.session_state.a_last_str = str(row_a.get("last_5", row_a.get("home_corners")))
+                        st.session_state.b_last_str = str(row_b.get("last_5", row_b.get("away_corners")))
+                        st.session_state.league_avg = l_avg_csv
                         set_flash("success", f"Данные для матча {c_home} — {c_away} подставлены из CSV!")
                         st.rerun()
             except Exception as e:
@@ -755,12 +768,13 @@ with tab_calc:
             st.info("Загрузите ваш CSV-файл в боковом меню слева (кнопка >> в левом верхнем углу).")
 
     else:
-        st.session_state["league_slug"] = ""
-        st.session_state["home_id"] = ""
-        st.session_state["away_id"] = ""
-        st.session_state["a_totals"] = []
-        st.session_state["b_totals"] = []
+        st.session_state.league_slug = ""
+        st.session_state.home_id = ""
+        st.session_state.away_id = ""
+        st.session_state.a_totals = list()
+        st.session_state.b_totals = list()
         st.info("Заполните названия команд и статистику вручную в блоке ниже.")
+
     st.subheader("2. Параметры матча")
     c1, c2, c3 = st.columns(3)
     with c1:
@@ -777,7 +791,7 @@ with tab_calc:
         w_last = st.slider("Вес последних матчей", 0.0, 1.0, 0.4, 0.05)
         league_avg = st.number_input("Среднее угловых по лиге", min_value=1.0, step=0.5, key="league_avg")
         match_context = st.selectbox("Сценарий / перекос сил", list(CONTEXT_FACTORS.keys()), key="match_context")
-        context_mult = CONTEXT_FACTORS[match_context]
+        context_mult = CONTEXT_FACTORS.get(match_context, 1.0)
         st.caption(f"Коэффициент сценария: **×{context_mult:.2f}**")
 
     st.subheader("3. Линия букмекера и банк")
@@ -786,6 +800,9 @@ with tab_calc:
     odds_o = b2.number_input("Коэф. БОЛЬШЕ", min_value=1.01, value=1.90, step=0.01)
     odds_u = b3.number_input("Коэф. МЕНЬШЕ", min_value=1.01, value=1.90, step=0.01)
     bank = b4.number_input("Ваш банк", min_value=0.0, value=10000.0, step=500.0)
+
+    if odds_o < 1.50 or odds_u < 1.50:
+        st.warning("⚠️ Коэффициенты выглядят сильно перекошенными (< 1.50) — убедитесь, что выбрана основная равновесная линия тотала.")
 
     def parse_series(raw_str):
         cleaned = str(raw_str).lower().replace("nan", "").replace(",", ".").strip()
@@ -805,10 +822,6 @@ with tab_calc:
         a_mixed = a_season * (1 - w_last) + a_last * w_last
         b_mixed = b_season * (1 - w_last) + b_last * w_last
 
-        # Трёхветвевой учёт допущенных угловых:
-        # 1) Если известны оба значения — усредняем атаку одной команды с защитой соперника.
-        # 2) Если известно только одно — не подставляем искусственное нейтральное среднее, чтобы избежать двойной регрессии.
-        # 3) Если оба неизвестны (например, FBref fallback) — считаем по чистой атаке обеих команд.
         if a_conceded > 0 and b_conceded > 0:
             exp_a = (a_mixed + b_conceded) / 2.0
             exp_b = (b_mixed + a_conceded) / 2.0
@@ -823,11 +836,8 @@ with tab_calc:
             conceded_note = "ℹ️ Допущенные угловые не заданы (= 0) — модель использует только собственные угловые команд."
 
         base_lam = exp_a + exp_b
-        # Сначала выполняем мягкую регрессию базового тотала к среднему по лиге (коэф. 0.1),
-        # а затем умножаем на тактический множитель сценария конкретного матча (context_mult).
         lam = base_lam * (1 - 0.1 * (base_lam / safe_l_avg - 1)) * context_mult
 
-        # При одном известном матче выборочная дисперсия недоступна; для угловых характерна сверхдисперсия ~1.5 * mean
         auto_var = (a_var if a_var is not None else a_mixed * 1.5) + (b_var if b_var is not None else b_mixed * 1.5)
         use_nb = auto_var > lam * 1.05
         dist_name = "NegBin" if use_nb else "Poisson"
@@ -855,8 +865,9 @@ with tab_calc:
         m2.metric(f"Вероятность OVER {line}", f"{p_o*100:.1f}%", f"EV: {ev_o:+.3f}")
         m3.metric(f"Вероятность UNDER {line}", f"{p_u*100:.1f}%", f"EV: {ev_u:+.3f}")
         m4.metric("РЕКОМЕНДАЦИЯ", rec, f"Ставка: {k_pct:.1f}% ({stake:.2f})")
-        a_tots = st.session_state.get("a_totals", [])
-        b_tots = st.session_state.get("b_totals", [])
+
+        a_tots = getattr(st.session_state, "a_totals", list())
+        b_tots = getattr(st.session_state, "b_totals", list())
         if a_tots and b_tots:
             a_over_cnt = sum(1 for x in a_tots if x > line)
             b_over_cnt = sum(1 for x in b_tots if x > line)
@@ -875,11 +886,11 @@ with tab_calc:
 
         if rec != "SKIP" and st.button("💾 Сохранить ставку в историю", type="primary"):
             df = load_history()
-            new_row = pd.DataFrame([{
+            new_row = pd.DataFrame(({
                 "datetime": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                "league_slug": st.session_state.get("league_slug", ""),
-                "home_id": st.session_state.get("home_id", ""),
-                "away_id": st.session_state.get("away_id", ""),
+                "league_slug": getattr(st.session_state, "league_slug", ""),
+                "home_id": getattr(st.session_state, "home_id", ""),
+                "away_id": getattr(st.session_state, "away_id", ""),
                 "match": f"{team_a} vs {team_b}",
                 "match_context": match_context,
                 "line": line,
@@ -906,21 +917,22 @@ with tab_calc:
                 "actual_corners": float("nan"),
                 "result": "PENDING",
                 "profit": 0.0
-            }])
-            df = pd.concat([df, new_row], ignore_index=True)
+            },))
+            df = pd.concat((df, new_row), ignore_index=True)
             save_history_df(df)
             st.success("Ставка сохранена в историю! Чтобы сохранить файл на компьютер, скачайте его во вкладке «История и статистика».")
     except ValueError:
         st.error("Проверьте формат ввода последних матчей — укажите числа через пробел (например: 6 5 7 4 5).")
+
 with tab_hist:
     st.subheader("📜 История ставок и аналитика")
 
     with st.expander("📂 Загрузить старую таблицу / Скачать обновлённый CSV", expanded=True):
-        col_up, col_dl = st.columns([2, 1])
+        col_up, col_dl = st.columns((2, 1))
 
         uploaded_hist = col_up.file_uploader(
             "Выберите ваш сохранённый файл истории (.csv)",
-            type=["csv"],
+            type=("csv",),
             key="hist_csv_uploader"
         )
         if uploaded_hist is not None:
@@ -939,9 +951,9 @@ with tab_hist:
                     if curr_df.empty:
                         merged_df = old_df
                     else:
-                        merged_df = pd.concat([old_df, curr_df], ignore_index=True)
+                        merged_df = pd.concat((old_df, curr_df), ignore_index=True)
                         merged_df = merged_df.drop_duplicates(
-                            subset=["datetime", "match", "line", "recommendation"],
+                            subset=("datetime", "match", "line", "recommendation"),
                             keep="last"
                         )
 
@@ -972,7 +984,7 @@ with tab_hist:
     if df_hist.empty:
         st.info("История пока пуста. Загрузите свой старый CSV-файл выше или сохраните новую ставку во вкладке «Новый расчет».")
     else:
-        pending_mask = df_hist["result"] == "PENDING"
+        pending_mask = df_hist.get("result") == "PENDING"
         if pending_mask.any():
             if st.button("🌐 Проверить результаты онлайн (ESPN)", type="primary"):
                 updated_cnt = 0
@@ -985,11 +997,11 @@ with tab_hist:
                             row.get("datetime")
                         )
                         if corners is not None:
-                            line_val = float(row["line"]) if pd.notna(row["line"]) else 0.0
-                            rec_str = str(row["recommendation"]) if pd.notna(row["recommendation"]) else ""
-                            st_val = float(row["stake"]) if pd.notna(row["stake"]) else 0.0
+                            line_val = float(row.get("line")) if pd.notna(row.get("line")) else 0.0
+                            rec_str = str(row.get("recommendation")) if pd.notna(row.get("recommendation")) else ""
+                            st_val = float(row.get("stake")) if pd.notna(row.get("stake")) else 0.0
                             is_over = "OVER" in rec_str
-                            odds_raw = row["odds_over"] if is_over else row["odds_under"]
+                            odds_raw = row.get("odds_over") if is_over else row.get("odds_under")
                             odds = float(odds_raw) if pd.notna(odds_raw) else 1.0
 
                             if corners == line_val:
@@ -1010,12 +1022,14 @@ with tab_hist:
                     st.rerun()
                 else:
                     st.info("Новых завершённых матчей с доступной статистикой угловых пока нет.")
-        settled = df_hist[df_hist["result"].isin(["WIN", "LOSS", "PUSH"])]
-        total_staked = pd.to_numeric(settled["stake"], errors="coerce").fillna(0).sum() if not settled.empty else 0.0
-        total_profit = pd.to_numeric(settled["profit"], errors="coerce").fillna(0).sum() if not settled.empty else 0.0
+            st.caption("ℹ️ Онлайн-проверка ищет завершённый матч в окне ±10 дней от даты сохранения ставки.")
+
+        settled = df_hist[df_hist.get("result").isin(("WIN", "LOSS", "PUSH"))].copy()
+        total_staked = pd.to_numeric(settled.get("stake"), errors="coerce").fillna(0).sum() if not settled.empty else 0.0
+        total_profit = pd.to_numeric(settled.get("profit"), errors="coerce").fillna(0).sum() if not settled.empty else 0.0
         roi = (total_profit / total_staked * 100) if total_staked > 0 else 0.0
-        wins = len(settled[settled["result"] == "WIN"])
-        losses = len(settled[settled["result"] == "LOSS"])
+        wins = len(settled[settled.get("result") == "WIN"])
+        losses = len(settled[settled.get("result") == "LOSS"])
         winrate = (wins / (wins + losses) * 100) if (wins + losses) > 0 else 0.0
 
         hm1, hm2, hm3, hm4 = st.columns(4)
@@ -1023,6 +1037,27 @@ with tab_hist:
         hm2.metric("Чистая прибыль", f"{total_profit:+.2f}", f"Оборот: {total_staked:.2f}")
         hm3.metric("ROI", f"{roi:+.1f}%")
         hm4.metric("Проходимость", f"{winrate:.1f}%", f"{wins}W / {losses}L")
+
+        if not settled.empty:
+            with st.expander("🎯 Калибровка сценариев (ROI по типам матчей)"):
+                settled["stake_num"] = pd.to_numeric(settled.get("stake"), errors="coerce").fillna(0.0)
+                settled["profit_num"] = pd.to_numeric(settled.get("profit"), errors="coerce").fillna(0.0)
+                settled["ctx_clean"] = settled.get("match_context").replace("", "Без сценария")
+                ctx_stats = (
+                    settled.groupby("ctx_clean", as_index=False)
+                    .agg(
+                        Ставок=("result", "count"),
+                        Оборот=("stake_num", "sum"),
+                        Профит=("profit_num", "sum")
+                    )
+                )
+                ctx_stats["ROI (%)"] = ctx_stats.apply(
+                    lambda r: round(r.get("Профит") / r.get("Оборот") * 100, 1) if r.get("Оборот") > 0 else 0.0,
+                    axis=1
+                )
+                ctx_stats["Оборот"] = ctx_stats.get("Оборот").round(2)
+                ctx_stats["Профит"] = ctx_stats.get("Профит").round(2)
+                st.dataframe(ctx_stats, use_container_width=True, hide_index=True)
 
         st.divider()
         st.caption(
@@ -1032,8 +1067,8 @@ with tab_hist:
         )
 
         df_edit_view = df_hist.copy()
-        df_edit_view["actual_corners"] = pd.to_numeric(df_edit_view["actual_corners"], errors="coerce")
-        df_edit_view["profit"] = pd.to_numeric(df_edit_view["profit"], errors="coerce").fillna(0.0)
+        df_edit_view["actual_corners"] = pd.to_numeric(df_edit_view.get("actual_corners"), errors="coerce")
+        df_edit_view["profit"] = pd.to_numeric(df_edit_view.get("profit"), errors="coerce").fillna(0.0)
 
         edited_df = st.data_editor(
             df_edit_view,
@@ -1044,7 +1079,7 @@ with tab_hist:
                 "actual_corners": st.column_config.NumberColumn("Угловые в матче"),
                 "result": st.column_config.SelectboxColumn(
                     "Результат",
-                    options=["PENDING", "WIN", "LOSS", "PUSH"],
+                    options=("PENDING", "WIN", "LOSS", "PUSH"),
                     required=True
                 ),
                 "profit": st.column_config.NumberColumn("Профит", disabled=True)
@@ -1052,10 +1087,9 @@ with tab_hist:
             use_container_width=True,
             num_rows="dynamic"
         )
-
         if st.button("💾 Сохранить ручные правки"):
             edited_df = edited_df.reset_index(drop=True)
-            valid_rows = []
+            valid_rows = list()
             skipped_empty = 0
 
             for _, row in edited_df.iterrows():
@@ -1063,7 +1097,6 @@ with tab_hist:
                 rec_str = str(row.get("recommendation", "")).strip() if pd.notna(row.get("recommendation")) else ""
                 line_raw = pd.to_numeric(row.get("line"), errors="coerce")
 
-                # Отсеиваем пустые/незаполненные строки, случайно добавленные через num_rows="dynamic"
                 if not match_str or match_str.lower() in ("nan", "<na>", "none") or not rec_str or rec_str.lower() in ("nan", "<na>", "none") or pd.isna(line_raw) or line_raw <= 0:
                     skipped_empty += 1
                     continue
@@ -1073,7 +1106,6 @@ with tab_hist:
                 if not res or res.lower() in ("nan", "<na>", "none"):
                     res = "PENDING"
                 row_dict["result"] = res
-
                 st_val = float(pd.to_numeric(row_dict.get("stake"), errors="coerce") or 0.0)
                 line_val = float(line_raw)
                 is_over = "OVER" in rec_str
