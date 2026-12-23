@@ -21,7 +21,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HISTORY_FILE = os.path.join(BASE_DIR, "fouls_bets_history_v4.csv")
 MAX_STAKE_PCT = 4.0
 KELLY_FRACTION = 0.25
-NB_THRESHOLD = 1.03
+NB_THRESHOLD = 1.03  # для фолов; в угловых 1.05 — осознанный рассинхрон
 MAX_WORKERS_TEAM = 8
 MAX_WORKERS_LEAGUE = 8
 MAX_WORKERS_MONTHS = 6
@@ -36,11 +36,12 @@ FIELDNAMES = (
     "stake", "actual_fouls", "result", "profit"
 )
 
+# actual_fouls НЕ входит в NUMERIC_COLS: допускает NaN (матч не сыгран)
 NUMERIC_COLS = {
     "line", "odds_over", "odds_under", "a_home_season", "b_away_season",
     "a_last", "b_last", "weight_last", "a_mixed", "b_mixed", "lam",
     "variance", "p_over", "p_push", "p_under", "ev_over", "ev_under",
-    "kelly_pct", "stake", "actual_fouls", "profit"
+    "kelly_pct", "stake", "profit"
 }
 
 LEAGUES_MAP = {
@@ -210,7 +211,12 @@ def set_flash(level, msg):
 
 
 def parse_series(raw_str):
-    cleaned = re.sub(r"[^0-9.,\-\s]", " ", str(raw_str).lower()).replace(",", ".").strip()
+    s = str(raw_str).lower()
+    if "," in s and "." in s:
+        s = s.replace(",", " ")
+    else:
+        s = s.replace(",", ".")
+    cleaned = re.sub(r"[^0-9.\-\s]", " ", s).strip()
     if not cleaned:
         raise ValueError("Пустая строка")
     nums = [float(x) for x in cleaned.split()]
@@ -282,6 +288,7 @@ def _fetch_team_fouls_espn_cached(league_slug, team_id, is_home_target):
         raise RuntimeError(f"расписание команды недоступно (HTTP {resp.status_code})")
     events = sorted(resp.json().get("events", ()), key=lambda x: x.get("date", ""))
 
+    # Для UEFA: root = "uefa." — подтягиваются все еврокубки (осознанный компромисс)
     is_uefa = league_slug.startswith("uefa.")
     root = league_slug.split(".")[0] + "."
     completed_ids = []
@@ -383,7 +390,7 @@ def fetch_season_league_avg(league_slug, fallback_avg):
         def fetch_month_ids(date_range):
             try:
                 r = requests.get(sb_url, params={"dates": date_range, "limit": 1000},
-                                 headers=HEADERS, timeout=10)
+                                 headers=HEADERS, timeout=12)
                 if r.status_code != 200:
                     return []
                 ids = []
@@ -405,7 +412,7 @@ def fetch_season_league_avg(league_slug, fallback_avg):
         def get_match_fouls(ev_id):
             try:
                 r = requests.get(f"{ESPN_BASE_URL}/{league_slug}/summary",
-                                 params={"event": ev_id}, headers=HEADERS, timeout=10)
+                                 params={"event": ev_id}, headers=HEADERS, timeout=12)
                 if r.status_code != 200:
                     return None
                 total, cnt = 0.0, 0
@@ -566,15 +573,25 @@ def normalize_history_df(df):
     df = df.loc[:, ~df.columns.duplicated()].copy()
     for col in FIELDNAMES:
         if col not in df.columns:
-            df[col] = float("nan") if col in NUMERIC_COLS else ("PENDING" if col == "result" else "")
-        if col in NUMERIC_COLS:
-            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
-        elif col == "result":
-            s = df[col].astype(object).where(df[col].notna(), "PENDING").astype(str)
-            df[col] = s.replace({"nan": "PENDING", "<NA>": "PENDING", "None": "PENDING", "": "PENDING"})
-        else:
-            s = df[col].astype(object).where(df[col].notna(), "").astype(str)
-            df[col] = s.replace({"nan": "", "<NA>": "", "None": ""})
+            if col == "actual_fouls":
+                df[col] = float("nan")
+            elif col in NUMERIC_COLS:
+                df[col] = 0.0
+            elif col == "result":
+                df[col] = "PENDING"
+            else:
+                df[col] = ""
+    for col in NUMERIC_COLS:
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+    # actual_fouls допускает NaN (не сыграно) — не заполняем нулём
+    df["actual_fouls"] = pd.to_numeric(df["actual_fouls"], errors="coerce")
+    s = df["result"].astype(object).where(df["result"].notna(), "PENDING").astype(str)
+    df["result"] = s.replace({"nan": "PENDING", "<NA>": "PENDING", "None": "PENDING", "": "PENDING"})
+    for col in FIELDNAMES:
+        if col in NUMERIC_COLS or col in ("actual_fouls", "result"):
+            continue
+        s = df[col].astype(object).where(df[col].notna(), "").astype(str)
+        df[col] = s.replace({"nan": "", "<NA>": "", "None": ""})
     return df.loc[:, FIELDNAMES].copy()
 
 
@@ -693,7 +710,8 @@ with tab_calc:
                             st.session_state["team_a"] = sel_home
                             st.session_state["team_b"] = sel_away
                             st.session_state["league_avg"] = live_l_avg
-                            st.session_state["ref_avg"] = live_l_avg
+                            if not str(st.session_state.get("referee", "")).strip():
+                                st.session_state["ref_avg"] = live_l_avg
 
                             if prof_a.get("found_games", 0) > 0 and prof_b.get("found_games", 0) > 0:
                                 st.session_state["a_season"] = prof_a.get("season_avg", 12.0)
@@ -784,7 +802,8 @@ with tab_calc:
                         st.session_state["a_last_str"] = str(row_a.get("last_5", row_a.get("home_fouls")))
                         st.session_state["b_last_str"] = str(row_b.get("last_5", row_b.get("away_fouls")))
                         st.session_state["league_avg"] = l_avg_csv
-                        st.session_state["ref_avg"] = l_avg_csv
+                        if not str(st.session_state.get("referee", "")).strip():
+                            st.session_state["ref_avg"] = l_avg_csv
                         set_flash("success", f"Данные для матча {c_home} — {c_away} подставлены из CSV!")
                         st.rerun()
             except Exception as e:
@@ -835,8 +854,20 @@ with tab_calc:
         ref_factor = (ref_avg / safe_l_avg) if referee.strip() else 1.0
         a_mixed = a_season * (1 - w_last) + a_last * w_last
         b_mixed = b_season * (1 - w_last) + b_last * w_last
-        exp_a = (a_mixed + b_drawn) / 2 if b_drawn > 0 else a_mixed
-        exp_b = (b_mixed + a_drawn) / 2 if a_drawn > 0 else b_mixed
+
+        if a_drawn > 0 and b_drawn > 0:
+            exp_a = (a_mixed + b_drawn) / 2
+            exp_b = (b_mixed + a_drawn) / 2
+            drawn_note = None
+        elif a_drawn > 0 or b_drawn > 0:
+            exp_a = (a_mixed + b_drawn) / 2 if b_drawn > 0 else a_mixed
+            exp_b = (b_mixed + a_drawn) / 2 if a_drawn > 0 else b_mixed
+            drawn_note = "ℹ️ «Фолят НА» указано только для одной стороны — расчёт для второй по собственной статистике."
+        else:
+            exp_a = a_mixed
+            exp_b = b_mixed
+            drawn_note = "ℹ️ «Фолят НА» не задано (= 0) — модель использует только собственные фолы команд."
+
         base_lam = exp_a + exp_b
         lam = base_lam * (1 - 0.1 * (base_lam / safe_l_avg - 1)) * ref_factor
         auto_var = (a_var if a_var is not None else a_mixed * 1.15) + (b_var if b_var is not None else b_mixed * 1.15)
@@ -857,6 +888,9 @@ with tab_calc:
         stake = bank * k_pct / 100 if bank > 0 else 0.0
 
         st.divider()
+        if drawn_note:
+            st.caption(drawn_note)
+
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Расчетный тотал (λ)", f"{lam:.2f}")
         m1.caption(f"Модель: {dist_name} (σ²={auto_var:.1f})")
@@ -951,7 +985,7 @@ with tab_hist:
                     else:
                         merged_df = pd.concat([old_df, curr_df], ignore_index=True)
                         merged_df = merged_df.drop_duplicates(
-                            subset=("datetime", "match", "line", "recommendation"),
+                            subset=("datetime", "match", "line", "recommendation", "odds_over"),
                             keep="last"
                         )
 
