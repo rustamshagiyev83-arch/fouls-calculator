@@ -27,7 +27,6 @@ MAX_WORKERS_MONTHS = 6
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
 ESPN_BASE_URL = "".join(("https:", "//", "site.api.", "espn", ".com/apis/site/v2/sports/soccer"))
-
 LEAGUES_MAP = {
     "🇬🇧 Англия — Премьер-лига (EPL)": "eng.1", "🇬🇧 Англия — Чемпионшип": "eng.2",
     "🇬🇧 Англия — Лига 1": "eng.3", "🇬🇧 Англия — Лига 2": "eng.4",
@@ -172,6 +171,32 @@ def _var(arr):
     if not arr or len(arr) < 2: return None
     m = sum(arr) / len(arr)
     return sum((x - m) ** 2 for x in arr) / (len(arr) - 1)
+
+def compute_match_projection(a_season, b_season, a_last, b_last, a_opp, b_opp, w_last, league_avg, home_share, shrink_k, context_mult=1.0, ref_delta=0.0):
+    safe_l_avg = max(float(league_avg), 1.0)
+    away_share = 1.0 - float(home_share)
+    base_home = safe_l_avg * float(home_share)
+    base_away = safe_l_avg * away_share
+    a_mixed = a_season * (1.0 - w_last) + a_last * w_last
+    b_mixed = b_season * (1.0 - w_last) + b_last * w_last
+    att_a = a_mixed / base_home if base_home > 0 else 1.0
+    att_b = b_mixed / base_away if base_away > 0 else 1.0
+    if a_opp > 0 and b_opp > 0:
+        def_b = min(3.0, max(0.25, b_opp / base_home))
+        def_a = min(3.0, max(0.25, a_opp / base_away))
+        exp_a = (att_a * def_b) * base_home
+        exp_b = (att_b * def_a) * base_away
+    elif a_opp > 0 or b_opp > 0:
+        exp_a = (att_a * min(3.0, max(0.25, b_opp / base_home))) * base_home if b_opp > 0 else a_mixed
+        exp_b = (att_b * min(3.0, max(0.25, a_opp / base_away))) * base_away if a_opp > 0 else b_mixed
+    else:
+        exp_a = att_a * base_home
+        exp_b = att_b * base_away
+    base_lam = exp_a + exp_b
+    lam = base_lam * (1.0 - shrink_k) + safe_l_avg * shrink_k
+    lam = max(0.1, lam * context_mult + ref_delta)
+    return a_mixed, b_mixed, lam
+
 def _build_month_ranges(league_slug):
     now = datetime.now()
     y, m = (now.year, 1) if league_slug in CALENDAR_LEAGUES else ((now.year, 7) if now.month >= 7 else (now.year - 1, 7))
@@ -217,9 +242,10 @@ def _extract_stat_from_boxscore(s_data, stat_keys):
     out = {}
     for t_box in s_data.get("boxscore", {}).get("teams", ()):
         tid = str(t_box.get("team", {}).get("id")); ha = t_box.get("homeAway", "")
+        tname = t_box.get("team", {}).get("displayName", tid)
         for stat in t_box.get("statistics", ()):
             if stat.get("name") in stat_keys:
-                try: out[tid] = {"value": float(stat.get("displayValue", 0)), "home_away": ha}
+                try: out[tid] = {"value": float(stat.get("displayValue", 0)), "home_away": ha, "name": tname}
                 except: pass
                 break
     return out
@@ -285,6 +311,50 @@ def fetch_season_league_avg(league_slug, fallback_avg, stat_keys):
         totals = [x for x in results if x is not None]
         return (round(sum(totals) / len(totals), 2), len(totals)) if len(totals) >= 10 else (fallback_avg, 0)
     except: return fallback_avg, 0
+
+@st.cache_data(ttl=3600)
+def fetch_league_matches_for_backtest(league_slug, stat_keys):
+    sb_url = f"{ESPN_BASE_URL}/{league_slug}/scoreboard"
+    month_ranges = _build_month_ranges(league_slug)
+    def fetch_events(dr):
+        try:
+            r = requests.get(sb_url, params={"dates": dr, "limit": 1000}, headers=HEADERS, timeout=12)
+            if r.status_code != 200: return []
+            out = []
+            for ev in r.json().get("events", ()):
+                comps = ev.get("competitions", ())
+                if comps and comps[0].get("status", {}).get("type", {}).get("completed") and ev.get("id"):
+                    out.append((ev["id"], ev.get("date", "")))
+            return out
+        except: return []
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS_MONTHS) as ex:
+        ev_lists = list(ex.map(fetch_events, month_ranges))
+    seen = {}
+    for sub in ev_lists:
+        for eid, dt in sub:
+            if eid not in seen: seen[eid] = dt
+    ordered_events = sorted(seen.items(), key=lambda x: x[1])
+    def get_match_box(item):
+        eid, dt = item
+        try:
+            r = requests.get(f"{ESPN_BASE_URL}/{league_slug}/summary", params={"event": eid}, headers=HEADERS, timeout=12)
+            if r.status_code != 200: return None
+            data = _extract_stat_from_boxscore(r.json(), stat_keys)
+            if len(data) != 2: return None
+            h_id = next((tid for tid, v in data.items() if v["home_away"] == "home"), None)
+            a_id = next((tid for tid, v in data.items() if v["home_away"] == "away"), None)
+            if not h_id or not a_id: return None
+            return {
+                "event_id": eid, "date": dt[:10],
+                "home_id": h_id, "away_id": a_id,
+                "home_name": data[h_id]["name"], "away_name": data[a_id]["name"],
+                "home_val": data[h_id]["value"], "away_val": data[a_id]["value"],
+                "total": data[h_id]["value"] + data[a_id]["value"]
+            }
+        except: return None
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS_LEAGUE) as ex:
+        raw_matches = list(ex.map(get_match_box, ordered_events))
+    return [m for m in raw_matches if m is not None]
 def fetch_league_table_fbref(league_slug, sport):
     url = FBREF_LEAGUES_MAP.get(league_slug)
     if not url: return pd.DataFrame(), "нет в карте"
@@ -436,7 +506,7 @@ with st.sidebar:
         st.cache_data.clear(); set_flash("info", "Кэш очищен."); st.rerun()
     st.warning("⚠️ **Streamlit Cloud:** история не сохраняется между визитами. Скачивайте CSV после каждого расчёта.", icon="⚠️")
 
-tab_calc, tab_hist = st.tabs(("📊 Новый расчет", "📜 История и статистика"))
+tab_calc, tab_hist, tab_bt = st.tabs(("📊 Новый расчет", "📜 История и статистика", "🧪 Бэктестинг (ESPN)"))
 
 # --- CALC TAB ---
 with tab_calc:
@@ -541,73 +611,7 @@ with tab_calc:
                                     set_flash("warning", f"⚠️ {espn_note}; FBref: {reason} — подставлены базовые значения.")
                         st.rerun()
         except Exception as e: st.error(f"Ошибка: {e}")
-    elif source_mode == "📁 Из загруженного CSV-файла":
-        if uploaded_csv is not None:
-            try:
-                uploaded_csv.seek(0); custom_df = pd.read_csv(uploaded_csv)
-                if not cfg["csv_required"].issubset(custom_df.columns): st.error("Нет обязательных колонок.")
-                else:
-                    c_teams = custom_df["team"].astype(str).tolist()
-                    col_c1, col_c2, col_cbtn = st.columns((2, 2, 1))
-                    c_home = col_c1.selectbox("Хозяева из CSV", c_teams, index=0, key=f"csv_home_{sport_choice}")
-                    c_away = col_c2.selectbox("Гости из CSV", c_teams, index=min(1, len(c_teams) - 1), key=f"csv_away_{sport_choice}")
-                    col_cbtn.write(""); col_cbtn.write("")
-                    if col_cbtn.button("📥 Подставить из CSV", use_container_width=True, key=f"csv_load_{sport_choice}"):
-                        row_a, row_b = custom_df[custom_df["team"] == c_home].iloc[0], custom_df[custom_df["team"] == c_away].iloc[0]
-                        l_avg_csv = round(float(row_a[cfg["csv_home_col"]]) + float(row_b[cfg["csv_away_col"]]), 1)
-                        csv_league = "" if cfg["csv_league_col"] not in custom_df.columns else ("" if pd.isna(row_a.get(cfg["csv_league_col"], "")) else str(row_a.get(cfg["csv_league_col"], "")).strip())
-                        st.session_state["league_slug"] = csv_league
-                        st.session_state["home_id"] = ""
-                        st.session_state["away_id"] = ""
-                        st.session_state["team_a"] = c_home
-                        st.session_state["team_b"] = c_away
-                        st.session_state["a_totals"] = []; st.session_state["b_totals"] = []
-                        sset("a_season", float(row_a[cfg["csv_home_col"]])); sset("b_season", float(row_b[cfg["csv_away_col"]]))
-                        sset("a_opp", float(row_a.get(cfg["csv_home_opp_col"], 0.0) or 0.0)); sset("b_opp", float(row_b.get(cfg["csv_away_opp_col"], 0.0) or 0.0))
-                        sset("a_last_str", str(row_a.get(cfg["csv_last_col"], row_a[cfg["csv_home_col"]])))
-                        sset("b_last_str", str(row_b.get(cfg["csv_last_col"], row_b[cfg["csv_away_col"]])))
-                        sset("league_avg", l_avg_csv)
-                        st.session_state["league_avg_source"] = "CSV"
-                        sset("a_season_var", None); sset("b_season_var", None)
-                        if not str(sget("referee") or "").strip():
-                            sset("ref_avg", l_avg_csv)
-                        set_flash("success", f"✅ CSV: {c_home} и {c_away} подставлены. Среднее лиги: {l_avg_csv}."); st.rerun()
-            except Exception as e: st.error(f"Ошибка CSV: {e}")
-        else: st.info("Загрузите CSV в боковом меню.")
-    else:
-        if st.session_state.get(f"_prev_source_{sport_choice}") != source_mode:
-            sset("a_season_var", None); sset("b_season_var", None)
-            st.session_state[f"_prev_source_{sport_choice}"] = source_mode
-        st.info("Ручной ввод.")
 
-    st.subheader("2. Параметры матча")
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        team_a = st.text_input("Команда A (Хозяева)", key="team_a")
-        a_season = st.number_input(f"{team_a}: {cfg['label_team_a']}", min_value=0.0, step=0.1, key=f"a_season_{sport_choice}")
-        a_last_raw = st.text_input(f"{team_a}: {cfg['label_last_a']}", key=f"a_last_str_{sport_choice}")
-        a_opp = st.number_input(cfg["label_opp_a"].format(team_a=team_a), min_value=0.0, step=0.1, key=f"a_opp_{sport_choice}")
-    with c2:
-        team_b = st.text_input("Команда B (Гости)", key="team_b")
-        b_season = st.number_input(f"{team_b}: {cfg['label_team_b']}", min_value=0.0, step=0.1, key=f"b_season_{sport_choice}")
-        b_last_raw = st.text_input(f"{team_b}: {cfg['label_last_b']}", key=f"b_last_str_{sport_choice}")
-        b_opp = st.number_input(cfg["label_opp_b"].format(team_b=team_b), min_value=0.0, step=0.1, key=f"b_opp_{sport_choice}")
-    with c3:
-        w_last = st.slider("Вес последних матчей", 0.0, 1.0, 0.4, 0.05, key=f"w_last_{sport_choice}")
-        league_avg = st.number_input(cfg["label_league_avg"], min_value=1.0, step=0.5, key=f"league_avg_{sport_choice}")
-        st.caption(f"Источник: **{st.session_state.get('league_avg_source', 'база')}**")
-        if cfg["match_context"]:
-            match_context = st.selectbox("Сценарий", list(cfg["context_factors"].keys()), key=f"match_context_{sport_choice}")
-            use_context = st.checkbox("Применять поправку сценария", value=True, key=f"use_context_{sport_choice}")
-            context_mult = cfg["context_factors"].get(match_context, 1.0) if use_context else 1.0
-            st.caption(f"Коэффициент: **×{context_mult:.2f}**")
-        else: match_context, context_mult = "", 1.0
-        if cfg["referee"]:
-            referee = st.text_input("Судья (необязательно)", key=f"referee_{sport_choice}")
-            ref_avg = st.number_input("Средние фолы при судье", min_value=1.0, step=0.5, key=f"ref_avg_{sport_choice}")
-            use_ref = st.checkbox("Учитывать судью (аддитивно)", value=True, key=f"use_ref_{sport_choice}")
-        else: referee, ref_avg, use_ref = "", league_avg, False
-        shrink_k = st.slider("Сглаживание к среднему лиги (0 = выкл)", 0.0, 0.2, 0.05, 0.01, key=f"shrink_{sport_choice}")
     st.subheader("3. Линия букмекера и банк")
     b1, b2, b3, b4 = st.columns(4)
     line = b1.number_input("Линия", min_value=0.5, value=cfg["default_line"], step=0.5, key=f"line_{sport_choice}")
@@ -619,38 +623,17 @@ with tab_calc:
         a_last, a_var = parse_series(a_last_raw); b_last, b_var = parse_series(b_last_raw)
         safe_l_avg = max(league_avg, 1.0)
         home_share = float(cfg.get("home_share", 0.50))
-        away_share = 1.0 - home_share
-        base_home = safe_l_avg * home_share
-        base_away = safe_l_avg * away_share
         ref_delta = ((ref_avg - safe_l_avg) * 0.6) if (cfg["referee"] and use_ref and referee.strip()) else 0.0
-        a_mixed = a_season * (1 - w_last) + a_last * w_last; b_mixed = b_season * (1 - w_last) + b_last * w_last
-        att_a = a_mixed / base_home if base_home > 0 else 1.0
-        att_b = b_mixed / base_away if base_away > 0 else 1.0
+        a_mixed, b_mixed, lam = compute_match_projection(
+            a_season, b_season, a_last, b_last, a_opp, b_opp,
+            w_last, safe_l_avg, home_share, shrink_k, context_mult, ref_delta
+        )
         if a_opp > 0 and b_opp > 0:
-            def_b = min(3.0, max(0.25, b_opp / base_home))
-            def_a = min(3.0, max(0.25, a_opp / base_away))
-            exp_a = (att_a * def_b) * base_home
-            exp_b = (att_b * def_a) * base_away
             opp_note = f"✅ Нормированная модель: атака × оборона (home_share={home_share:.2f})."
         elif a_opp > 0 or b_opp > 0:
-            if b_opp > 0:
-                exp_a = (att_a * min(3.0, max(0.25, b_opp / base_home))) * base_home
-            else:
-                exp_a = a_mixed
-            if a_opp > 0:
-                exp_b = (att_b * min(3.0, max(0.25, a_opp / base_away))) * base_away
-            else:
-                exp_b = b_mixed
             opp_note = cfg["label_opp_note_one"]
         else:
-            exp_a = att_a * base_home
-            exp_b = att_b * base_away
             opp_note = cfg["label_opp_note_none"]
-        base_lam = exp_a + exp_b
-        # Линейное сглаживание к среднему лиги (симметрично для верховых и низовых)
-        lam = base_lam * (1.0 - shrink_k) + safe_l_avg * shrink_k
-        lam = max(0.1, lam * context_mult + ref_delta)
-        # Дисперсия тоталов: если есть a_totals/b_totals — считаем по объединённому массиву
         a_tots = st.session_state.get("a_totals", []) or []
         b_tots = st.session_state.get("b_totals", []) or []
         if len(a_tots) >= 2 and len(b_tots) >= 2:
@@ -685,39 +668,20 @@ with tab_calc:
             ks = list(range(0, max_k))
             probs = [get_pmf(k, lam, auto_var if use_nb else None, nb_thr) * 100.0 for k in ks]
             line_int = int(math.floor(line))
-
             def _zone(k):
                 if float(line).is_integer():
-                    if k == line_int:
-                        return "PUSH"
+                    if k == line_int: return "PUSH"
                     return "OVER" if k > line_int else "UNDER"
                 return "OVER" if k > line else "UNDER"
-
-            df_pmf = pd.DataFrame({
-                "Исход": ks,
-                "Вероятность (%)": [round(p, 2) for p in probs],
-                "Тип": [_zone(k) for k in ks]
-            })
-
+            df_pmf = pd.DataFrame({"Исход": ks, "Вероятность (%)": [round(p, 2) for p in probs], "Тип": [_zone(k) for k in ks]})
             bars = alt.Chart(df_pmf).mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3).encode(
                 x=alt.X("Исход:O", title="Тотал в матче", axis=alt.Axis(labelAngle=0)),
                 y=alt.Y("Вероятность (%):Q", title="Вероятность, %"),
-                color=alt.Color(
-                    "Тип:N",
-                    scale=alt.Scale(
-                        domain=["UNDER", "PUSH", "OVER"],
-                        range=["#e74c3c", "#95a5a6", "#2ecc71"]
-                    ),
-                    legend=alt.Legend(title="Зона линии", orient="top")
-                ),
+                color=alt.Color("Тип:N", scale=alt.Scale(domain=["UNDER", "PUSH", "OVER"], range=["#e74c3c", "#95a5a6", "#2ecc71"]), legend=alt.Legend(title="Зона линии", orient="top")),
                 tooltip=["Исход", "Вероятность (%)", "Тип"]
             )
-
             st.altair_chart(bars, use_container_width=True)
-            st.caption(
-                f"Модель: **{dist_name}** (λ = {lam:.2f}, σ² = {auto_var:.1f}). Линия: **{line}**. "
-                f"p_over = **{p_o * 100:.1f}%**, p_push = **{p_p * 100:.1f}%**, p_under = **{p_u * 100:.1f}%**."
-            )
+            st.caption(f"Модель: **{dist_name}** (λ = {lam:.2f}, σ² = {auto_var:.1f}). Линия: **{line}**. p_over = **{p_o * 100:.1f}%**, p_push = **{p_p * 100:.1f}%**, p_under = **{p_u * 100:.1f}%**.")
         if rec != "SKIP" and st.button("💾 Сохранить ставку", type="primary"):
             df = load_history(history_path(sport_choice), sport_choice)
             new_row = pd.DataFrame([{"sport": sport_choice, "datetime": datetime.now().strftime("%Y-%m-%d %H:%M"), "league_slug": st.session_state.get("league_slug", ""), "home_id": st.session_state.get("home_id", ""), "away_id": st.session_state.get("away_id", ""), "match": f"{team_a} vs {team_b}", "referee": referee, "match_context": match_context, "line": line, "odds_over": odds_o, "odds_under": odds_u, "a_home_season": a_season, "b_away_season": b_season, "a_last": round(a_last, 2), "b_last": round(b_last, 2), "weight_last": w_last, "a_mixed": round(a_mixed, 2), "b_mixed": round(b_mixed, 2), "lam": round(lam, 2), "variance": round(auto_var, 2), "dist_model": dist_name, "p_over": round(p_o, 4), "p_push": round(p_p, 4), "p_under": round(p_u, 4), "ev_over": round(ev_o, 4), "ev_under": round(ev_u, 4), "recommendation": rec, "kelly_pct": round(k_pct, 2), "stake": round(stake, 2), "actual_corners": float("nan"), "actual_fouls": float("nan"), "result": "PENDING", "profit": 0.0}])
@@ -727,7 +691,6 @@ with tab_calc:
             csv_bytes = df.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig")
             st.download_button("💾 Скачать CSV истории", data=csv_bytes, file_name=f"bets_history_{sport_choice}.csv", mime="text/csv", type="primary")
     except ValueError: st.error("Ошибка: числа через пробел.")
-
 # --- HISTORY TAB ---
 with tab_hist:
     st.subheader("📜 История")
@@ -899,3 +862,108 @@ with tab_hist:
             save_history_df(combined, hpath, sport_choice)
             set_flash("success", "✅ Сохранено!")
             st.rerun()
+# --- BACKTEST TAB ---
+with tab_bt:
+    st.subheader("🧪 Бэктестинг модели на исторических матчах (ESPN)")
+    st.caption("Прогон модели строго по хронологии (walk-forward без подглядывания в будущее) на уже сыгранных матчах выбранной лиги.")
+    bc1, bc2, bc3 = st.columns((2, 1, 1))
+    bt_league_name = bc1.selectbox("Лига для проверки", list(LEAGUES_MAP.keys()), key=f"bt_league_{sport_choice}")
+    bt_league_slug = LEAGUES_MAP.get(bt_league_name, "eng.1")
+    bt_warmup = bc2.number_input("Прогрев (мин. игр у команды)", min_value=2, max_value=15, value=5, step=1, key=f"bt_warm_{sport_choice}")
+    bt_line_mode = bc3.selectbox("Линия проверки", ("Среднее лиги (динамическая .5)", "Фиксированная (из калькулятора)"), key=f"bt_lmode_{sport_choice}")
+
+    bs1, bs2, bs3 = st.columns(3)
+    bt_w_last = bs1.slider("Вес последних 10 игр", 0.0, 1.0, float(sget("w_last") or 0.4), 0.05, key=f"bt_wlast_{sport_choice}")
+    bt_shrink = bs2.slider("Сглаживание к среднему лиги", 0.0, 0.2, float(sget("shrink") or 0.05), 0.01, key=f"bt_shrink_{sport_choice}")
+    bt_min_prob = bs3.slider("Порог уверенности для сигнала (%)", 50.0, 65.0, 54.0, 0.5, key=f"bt_mprob_{sport_choice}")
+
+    if st.button("🚀 Запустить бэктест по лиге", type="primary", key=f"bt_run_{sport_choice}"):
+        with st.spinner("Загружаем матчи сезона из ESPN и прогоняем модель..."):
+            matches = fetch_league_matches_for_backtest(bt_league_slug, cfg["stat_keys"])
+        if len(matches) < 20:
+            st.warning(f"Недостаточно завершённых матчей с данными в ESPN ({len(matches)} шт.).")
+        else:
+            team_hist = {}
+            all_totals_so_far = []
+            bt_rows = []
+            home_share = float(cfg.get("home_share", 0.50))
+            nb_thr = cfg["nb_threshold"]
+            vm = cfg["variance_mult"]
+            fixed_line = float(sget("line") or cfg["default_line"])
+
+            for m in matches:
+                hid, aid = m["home_id"], m["away_id"]
+                h_recs = team_hist.get(hid, [])
+                a_recs = team_hist.get(aid, [])
+                if len(h_recs) >= bt_warmup and len(a_recs) >= bt_warmup and len(all_totals_so_far) >= 15:
+                    l_avg_curr = sum(all_totals_so_far) / len(all_totals_so_far)
+                    h_home = [r["own"] for r in h_recs if r["is_home"]]
+                    h_home_opp = [r["opp"] for r in h_recs if r["is_home"]]
+                    a_away = [r["own"] for r in a_recs if not r["is_home"]]
+                    a_away_opp = [r["opp"] for r in a_recs if not r["is_home"]]
+
+                    a_seas = (sum(h_home) / len(h_home)) if h_home else (sum(r["own"] for r in h_recs) / len(h_recs))
+                    b_seas = (sum(a_away) / len(a_away)) if a_away else (sum(r["own"] for r in a_recs) / len(a_recs))
+                    a_opp_v = (sum(h_home_opp) / len(h_home_opp)) if h_home_opp else 0.0
+                    b_opp_v = (sum(a_away_opp) / len(a_away_opp)) if a_away_opp else 0.0
+
+                    h_last10 = [r["own"] for r in h_recs[-10:]]
+                    a_last10 = [r["own"] for r in a_recs[-10:]]
+                    a_last_m = sum(h_last10) / len(h_last10)
+                    b_last_m = sum(a_last10) / len(a_last10)
+
+                    a_mix, b_mix, lam = compute_match_projection(
+                        a_seas, b_seas, a_last_m, b_last_m, a_opp_v, b_opp_v,
+                        bt_w_last, l_avg_curr, home_share, bt_shrink, 1.0, 0.0
+                    )
+                    tots_pool = [r["total"] for r in h_recs[-10:]] + [r["total"] for r in a_recs[-10:]]
+                    var_use = _var(tots_pool) if len(tots_pool) >= 4 else ((a_mix + b_mix) * vm)
+                    use_nb = var_use is not None and var_use > lam * nb_thr
+                    test_line = (math.floor(l_avg_curr) + 0.5) if bt_line_mode.startswith("Среднее") else fixed_line
+                    p_o, p_p, p_u = calculate_probabilities(lam, test_line, nb_thr, var_use if use_nb else None)
+
+                    actual = m["total"]
+                    side = "SKIP"
+                    prob_pick = 0.0
+                    won = None
+                    if p_o * 100.0 >= bt_min_prob and p_o >= p_u:
+                        side = f"OVER {test_line}"; prob_pick = p_o
+                        if actual != test_line: won = 1.0 if actual > test_line else 0.0
+                    elif p_u * 100.0 >= bt_min_prob and p_u > p_o:
+                        side = f"UNDER {test_line}"; prob_pick = p_u
+                        if actual != test_line: won = 1.0 if actual < test_line else 0.0
+
+                    bt_rows.append({
+                        "Дата": m["date"], "Матч": f"{m['home_name']} vs {m['away_name']}",
+                        "Линия": test_line, "Прогноз (λ)": round(lam, 2), "Факт": actual,
+                        "Ошибка": round(abs(lam - actual), 2), "Сигнал": side,
+                        "Вероятность %": round(prob_pick * 100, 1) if side != "SKIP" else None,
+                        "Исход": ("PUSH" if (side != "SKIP" and won is None) else ("WIN" if won == 1.0 else ("LOSS" if won == 0.0 else "—"))),
+                        "_p_over": p_o, "_y_over": (1.0 if actual > test_line else (0.0 if actual < test_line else None)),
+                        "_prob_pick": prob_pick, "_won": won
+                    })
+
+                team_hist.setdefault(hid, []).append({"own": m["home_val"], "opp": m["away_val"], "total": m["total"], "is_home": True})
+                team_hist.setdefault(aid, []).append({"own": m["away_val"], "opp": m["home_val"], "total": m["total"], "is_home": False})
+                all_totals_so_far.append(m["total"])
+
+            if not bt_rows:
+                st.info("Слишком мало матчей после прогрева для расчёта метрик.")
+            else:
+                df_bt = pd.DataFrame(bt_rows)
+                mae = df_bt["Ошибка"].mean()
+                cal_over = df_bt.dropna(subset=["_y_over"])
+                brier_all = ((cal_over["_p_over"] - cal_over["_y_over"]) ** 2).mean() if not cal_over.empty else 0.0
+                signals = df_bt.dropna(subset=["_won"])
+                sig_n = len(signals)
+                sig_wr = (signals["_won"].mean() * 100.0) if sig_n > 0 else 0.0
+                sig_pred = (signals["_prob_pick"].mean() * 100.0) if sig_n > 0 else 0.0
+                bias = sig_wr - sig_pred
+
+                k1, k2, k3, k4 = st.columns(4)
+                k1.metric("Матчей в тесте", len(df_bt), f"Всего в лиге: {len(matches)}")
+                k2.metric("MAE (ошибка λ)", f"{mae:.2f}", f"Brier (все): {brier_all:.4f}")
+                k3.metric("Сигналов (без PUSH)", sig_n, f"Проход: {sig_wr:.1f}%")
+                k4.metric("Смещение вероятности", f"{bias:+.1f} п.п.", f"Ожидалось: {sig_pred:.1f}%")
+
+                st.dataframe(df_bt.drop(columns=["_p_over", "_y_over", "_prob_pick", "_won"]), use_container_width=True, hide_index=True)
