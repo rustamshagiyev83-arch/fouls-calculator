@@ -7,6 +7,7 @@ import difflib
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 import pandas as pd
+import altair as alt
 import requests
 import streamlit as st
 
@@ -57,7 +58,6 @@ _FB_PATHS = {
     "uefa.champions": "8/Champions-League-Stats", "uefa.europa": "19/Europa-League-Stats",
 }
 FBREF_LEAGUES_MAP = {k: f"{_FB_BASE}/{v}" for k, v in _FB_PATHS.items()}
-
 SPORT_CONFIG = {
     "corners": {
         "title": "🚩 Калькулятор тотала угловых (Сезон 2026/2027)",
@@ -109,7 +109,6 @@ HISTORY_FIELDNAMES = (
 )
 NUMERIC_COLS = {"line", "odds_over", "odds_under", "a_home_season", "b_away_season", "a_last", "b_last", "weight_last", "a_mixed", "b_mixed", "lam", "variance", "p_over", "p_push", "p_under", "ev_over", "ev_under", "kelly_pct", "stake", "profit"}
 ACTUAL_COLS = {"actual_corners", "actual_fouls"}
-
 def set_flash(level, msg):
     if "flash_queue" not in st.session_state: st.session_state["flash_queue"] = []
     q = st.session_state["flash_queue"]
@@ -173,7 +172,6 @@ def _var(arr):
     if not arr or len(arr) < 2: return None
     m = sum(arr) / len(arr)
     return sum((x - m) ** 2 for x in arr) / (len(arr) - 1)
-
 def _build_month_ranges(league_slug):
     now = datetime.now()
     y, m = (now.year, 1) if league_slug in CALENDAR_LEAGUES else ((now.year, 7) if now.month >= 7 else (now.year - 1, 7))
@@ -287,7 +285,6 @@ def fetch_season_league_avg(league_slug, fallback_avg, stat_keys):
         totals = [x for x in results if x is not None]
         return (round(sum(totals) / len(totals), 2), len(totals)) if len(totals) >= 10 else (fallback_avg, 0)
     except: return fallback_avg, 0
-
 def fetch_league_table_fbref(league_slug, sport):
     url = FBREF_LEAGUES_MAP.get(league_slug)
     if not url: return pd.DataFrame(), "нет в карте"
@@ -420,7 +417,6 @@ def detect_sport_from_csv(df):
     return None
 
 def history_path(sport): return os.path.join(BASE_DIR, SPORT_CONFIG[sport]["history_file"])
-
 # --- SIDEBAR ---
 with st.sidebar:
     st.header("⚙️ Вид спорта")
@@ -545,7 +541,6 @@ with tab_calc:
                                     set_flash("warning", f"⚠️ {espn_note}; FBref: {reason} — подставлены базовые значения.")
                         st.rerun()
         except Exception as e: st.error(f"Ошибка: {e}")
-
     elif source_mode == "📁 Из загруженного CSV-файла":
         if uploaded_csv is not None:
             try:
@@ -613,7 +608,6 @@ with tab_calc:
             use_ref = st.checkbox("Учитывать судью (аддитивно)", value=True, key=f"use_ref_{sport_choice}")
         else: referee, ref_avg, use_ref = "", league_avg, False
         shrink_k = st.slider("Сглаживание к среднему лиги (0 = выкл)", 0.0, 0.2, 0.05, 0.01, key=f"shrink_{sport_choice}")
-
     st.subheader("3. Линия букмекера и банк")
     b1, b2, b3, b4 = st.columns(4)
     line = b1.number_input("Линия", min_value=0.5, value=cfg["default_line"], step=0.5, key=f"line_{sport_choice}")
@@ -661,7 +655,7 @@ with tab_calc:
         b_tots = st.session_state.get("b_totals", []) or []
         if len(a_tots) >= 2 and len(b_tots) >= 2:
             var_totals = _var(a_tots + b_tots)
-            auto_var = var_totals if var_totals is not None else (a_mixed * cfg["variance_mult"] + b_mixed * cfg["variance_mult"])
+            auto_var = var_totals if var_totals is not None else ((a_mixed + b_mixed) * cfg["variance_mult"])
             var_source = f"тоталы (n={len(a_tots) + len(b_tots)})"
         else:
             var_a = st.session_state.get(f"a_season_var_{sport_choice}")
@@ -685,6 +679,45 @@ with tab_calc:
         m2.metric(f"OVER {line}", f"{p_o * 100:.1f}%", f"EV: {ev_o:+.3f}")
         m3.metric(f"UNDER {line}", f"{p_u * 100:.1f}%", f"EV: {ev_u:+.3f}")
         m4.metric("РЕКОМЕНДАЦИЯ", rec, f"Ставка: {k_pct:.1f}% ({stake:.2f})")
+
+        with st.expander("📊 Распределение вероятностей (PMF)", expanded=False):
+            max_k = int(lam * 2.5) + 5
+            ks = list(range(0, max_k))
+            probs = [get_pmf(k, lam, auto_var if use_nb else None, nb_thr) * 100.0 for k in ks]
+            line_int = int(math.floor(line))
+
+            def _zone(k):
+                if float(line).is_integer():
+                    if k == line_int:
+                        return "PUSH"
+                    return "OVER" if k > line_int else "UNDER"
+                return "OVER" if k > line else "UNDER"
+
+            df_pmf = pd.DataFrame({
+                "Исход": ks,
+                "Вероятность (%)": [round(p, 2) for p in probs],
+                "Тип": [_zone(k) for k in ks]
+            })
+
+            bars = alt.Chart(df_pmf).mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3).encode(
+                x=alt.X("Исход:O", title="Тотал в матче", axis=alt.Axis(labelAngle=0)),
+                y=alt.Y("Вероятность (%):Q", title="Вероятность, %"),
+                color=alt.Color(
+                    "Тип:N",
+                    scale=alt.Scale(
+                        domain=["UNDER", "PUSH", "OVER"],
+                        range=["#e74c3c", "#95a5a6", "#2ecc71"]
+                    ),
+                    legend=alt.Legend(title="Зона линии", orient="top")
+                ),
+                tooltip=["Исход", "Вероятность (%)", "Тип"]
+            )
+
+            st.altair_chart(bars, use_container_width=True)
+            st.caption(
+                f"Модель: **{dist_name}** (λ = {lam:.2f}, σ² = {auto_var:.1f}). Линия: **{line}**. "
+                f"p_over = **{p_o * 100:.1f}%**, p_push = **{p_p * 100:.1f}%**, p_under = **{p_u * 100:.1f}%**."
+            )
         if rec != "SKIP" and st.button("💾 Сохранить ставку", type="primary"):
             df = load_history(history_path(sport_choice), sport_choice)
             new_row = pd.DataFrame([{"sport": sport_choice, "datetime": datetime.now().strftime("%Y-%m-%d %H:%M"), "league_slug": st.session_state.get("league_slug", ""), "home_id": st.session_state.get("home_id", ""), "away_id": st.session_state.get("away_id", ""), "match": f"{team_a} vs {team_b}", "referee": referee, "match_context": match_context, "line": line, "odds_over": odds_o, "odds_under": odds_u, "a_home_season": a_season, "b_away_season": b_season, "a_last": round(a_last, 2), "b_last": round(b_last, 2), "weight_last": w_last, "a_mixed": round(a_mixed, 2), "b_mixed": round(b_mixed, 2), "lam": round(lam, 2), "variance": round(auto_var, 2), "dist_model": dist_name, "p_over": round(p_o, 4), "p_push": round(p_p, 4), "p_under": round(p_u, 4), "ev_over": round(ev_o, 4), "ev_under": round(ev_u, 4), "recommendation": rec, "kelly_pct": round(k_pct, 2), "stake": round(stake, 2), "actual_corners": float("nan"), "actual_fouls": float("nan"), "result": "PENDING", "profit": 0.0}])
@@ -782,7 +815,6 @@ with tab_hist:
                     st.info(msg)
             st.caption("ℹ️ Онлайн-проверка ищет завершённый матч в окне ±10 дней от даты сохранения. "
                        "Для CSV/ручных ставок нужна колонка `league` в CSV или эвристика по имени хозяина (АПЛ).")
-
         settled = df_hist[df_hist["result"].isin(("WIN", "LOSS", "PUSH"))].copy()
         ts = pd.to_numeric(settled.get("stake"), errors="coerce").fillna(0).sum() if not settled.empty else 0.0
         tp = pd.to_numeric(settled.get("profit"), errors="coerce").fillna(0).sum() if not settled.empty else 0.0
