@@ -169,6 +169,11 @@ def parse_series(raw_str):
     var_val = (sum((x - mean_val) ** 2 for x in nums) / (len(nums) - 1)) if len(nums) > 1 else None
     return mean_val, var_val
 
+def _var(arr):
+    if not arr or len(arr) < 2: return None
+    m = sum(arr) / len(arr)
+    return sum((x - m) ** 2 for x in arr) / (len(arr) - 1)
+
 def _build_month_ranges(league_slug):
     now = datetime.now()
     y, m = (now.year, 1) if league_slug in CALENDAR_LEAGUES else ((now.year, 7) if now.month >= 7 else (now.year - 1, 7))
@@ -245,15 +250,11 @@ def fetch_team_stats_espn(league_slug, team_id, is_home_target, stat_keys):
             if is_home == is_home_target:
                 venue_own.append(own)
                 if opp is not None: venue_opp.append(opp)
-    def _var(arr):
-        if len(arr) < 2: return None
-        m = sum(arr) / len(arr)
-        return sum((x - m) ** 2 for x in arr) / (len(arr) - 1)
     season_avg = (sum(venue_own) / len(venue_own) if venue_own else (sum(all_own) / len(all_own) if all_own else None))
     season_avg_all = (sum(all_own) / len(all_own)) if all_own else None
     opp_avg = sum(venue_opp) / len(venue_opp) if venue_opp else 0.0
     season_var = _var(all_own)
-    last10_var = _var(all_own[-10:]) if len(all_own) >= 2 else None
+    last10_var = _var(all_own[-10:]) if len(all_own) >= 10 else None
     var_use = max([v for v in (season_var, last10_var) if v is not None], default=None)
     return {"season_avg": round(season_avg, 2) if season_avg is not None else None,
             "season_avg_all": round(season_avg_all, 2) if season_avg_all is not None else None,
@@ -652,13 +653,23 @@ with tab_calc:
             exp_b = att_b * base_away
             opp_note = cfg["label_opp_note_none"]
         base_lam = exp_a + exp_b
-        lam = base_lam * (1 - shrink_k * (base_lam / safe_l_avg - 1))
+        # Линейное сглаживание к среднему лиги (симметрично для верховых и низовых)
+        lam = base_lam * (1.0 - shrink_k) + safe_l_avg * shrink_k
         lam = max(0.1, lam * context_mult + ref_delta)
-        var_a = st.session_state.get(f"a_season_var_{sport_choice}")
-        var_b = st.session_state.get(f"b_season_var_{sport_choice}")
-        vm = cfg["variance_mult"]
-        auto_var = ((var_a if var_a is not None else a_mixed * vm) +
-                    (var_b if var_b is not None else b_mixed * vm))
+        # Дисперсия тоталов: если есть a_totals/b_totals — считаем по объединённому массиву
+        a_tots = st.session_state.get("a_totals", []) or []
+        b_tots = st.session_state.get("b_totals", []) or []
+        if len(a_tots) >= 2 and len(b_tots) >= 2:
+            var_totals = _var(a_tots + b_tots)
+            auto_var = var_totals if var_totals is not None else (a_mixed * cfg["variance_mult"] + b_mixed * cfg["variance_mult"])
+            var_source = f"тоталы (n={len(a_tots) + len(b_tots)})"
+        else:
+            var_a = st.session_state.get(f"a_season_var_{sport_choice}")
+            var_b = st.session_state.get(f"b_season_var_{sport_choice}")
+            vm = cfg["variance_mult"]
+            auto_var = ((var_a if var_a is not None else a_mixed * vm) +
+                        (var_b if var_b is not None else b_mixed * vm))
+            var_source = "сумма индивидуальных дисперсий"
         nb_thr = cfg["nb_threshold"]; use_nb = auto_var > lam * nb_thr; dist_name = "NegBin" if use_nb else "Poisson"
         p_o, p_p, p_u = calculate_probabilities(lam, line, nb_thr, auto_var if use_nb else None)
         ev_o, ev_u = ev_with_push(p_o, p_u, odds_o), ev_with_push(p_u, p_o, odds_u)
@@ -670,7 +681,7 @@ with tab_calc:
         st.divider()
         if opp_note: st.caption(opp_note)
         m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Тотал (λ)", f"{lam:.2f}", f"{dist_name} (σ²={auto_var:.1f})")
+        m1.metric("Тотал (λ)", f"{lam:.2f}", f"{dist_name} (σ²={auto_var:.1f}, {var_source})")
         m2.metric(f"OVER {line}", f"{p_o * 100:.1f}%", f"EV: {ev_o:+.3f}")
         m3.metric(f"UNDER {line}", f"{p_u * 100:.1f}%", f"EV: {ev_u:+.3f}")
         m4.metric("РЕКОМЕНДАЦИЯ", rec, f"Ставка: {k_pct:.1f}% ({stake:.2f})")
