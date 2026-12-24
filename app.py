@@ -64,6 +64,7 @@ SPORT_CONFIG = {
         "history_file": "corners_bets_history_v2.csv",
         "stat_keys": ("wonCorners", "cornerKicks", "corners"),
         "nb_threshold": 1.05, "default_line": 9.5, "default_league_avg": 10.0, "default_team_avg": 5.0, "variance_mult": 1.5,
+        "home_share": 0.56,
         "csv_required": {"team", "home_corners", "away_corners"}, "csv_league_col": "league",
         "csv_sample": "team,league,home_corners,away_corners,home_conceded,away_conceded,last_5\nTeam A,eng.1,6.2,4.8,4.1,5.3,7 5 6 8 4\nTeam B,eng.1,5.4,4.2,4.7,5.9,4 6 5 3 5",
         "csv_template_name": "corners_template.csv", "csv_home_col": "home_corners", "csv_away_col": "away_corners",
@@ -83,6 +84,7 @@ SPORT_CONFIG = {
         "history_file": "fouls_bets_history_v5.csv",
         "stat_keys": ("foulsCommitted", "fouls"),
         "nb_threshold": 1.03, "default_line": 24.5, "default_league_avg": 24.0, "default_team_avg": 12.0, "variance_mult": 1.3,
+        "home_share": 0.50,
         "csv_required": {"team", "home_fouls", "away_fouls"}, "csv_league_col": "league",
         "csv_sample": "team,league,home_fouls,away_fouls,home_drawn,away_drawn,last_5\nTeam A,eng.1,13.5,14.2,11.8,12.0,14 12 15 13 14\nTeam B,eng.1,11.0,12.4,13.1,12.5,11 13 12 10 14",
         "csv_template_name": "fouls_template.csv", "csv_home_col": "home_fouls", "csv_away_col": "away_fouls",
@@ -317,7 +319,6 @@ def get_team_fbref_fallback(league_slug, team_name, sport):
 
 @st.cache_data(ttl=1800)
 def fetch_match_result_espn(league_slug, home_id, away_id, saved_dt_str, stat_keys, home_name="", away_name=""):
-    """Если home_id/away_id пустые, но есть league_slug и названия команд — пытаемся найти ID через fetch_teams_espn."""
     if not str(league_slug).strip() or str(league_slug).lower() == "nan":
         return None
     l_slug = str(league_slug).strip()
@@ -326,7 +327,6 @@ def fetch_match_result_espn(league_slug, home_id, away_id, saved_dt_str, stat_ke
     dt_clean = str(saved_dt_str).strip() if saved_dt_str is not None else ""
     if dt_clean.lower() in ("", "nan") or not l_slug:
         return None
-    # Если ID пустые — попробуем найти по имени
     if (not h_clean or h_clean.lower() == "nan") and home_name:
         teams, _ = fetch_teams_espn(l_slug)
         if teams:
@@ -443,7 +443,6 @@ tab_calc, tab_hist = st.tabs(("📊 Новый расчет", "📜 Истори
 
 # --- CALC TAB ---
 with tab_calc:
-    # Спорт-специфичные дефолты
     for k, v in {
         "team_a": "Home Team", "team_b": "Away Team",
         "league_slug": "", "home_id": "", "away_id": "",
@@ -477,7 +476,6 @@ with tab_calc:
         if f"odds_u_{sp}" not in st.session_state: st.session_state[f"odds_u_{sp}"] = 1.90
         if f"bank_{sp}" not in st.session_state: st.session_state[f"bank_{sp}"] = 10000.0
 
-    # Алиасы для текущего спорта
     def sget(key): return st.session_state.get(f"{key}_{sport_choice}")
     def sset(key, val): st.session_state[f"{key}_{sport_choice}"] = val
 
@@ -581,7 +579,6 @@ with tab_calc:
             except Exception as e: st.error(f"Ошибка CSV: {e}")
         else: st.info("Загрузите CSV в боковом меню.")
     else:
-        # Ручной ввод: НЕ сбрасываем season_var каждый ререндер — только при переключении на этот режим
         if st.session_state.get(f"_prev_source_{sport_choice}") != source_mode:
             sset("a_season_var", None); sset("b_season_var", None)
             st.session_state[f"_prev_source_{sport_choice}"] = source_mode
@@ -626,29 +623,33 @@ with tab_calc:
     try:
         a_last, a_var = parse_series(a_last_raw); b_last, b_var = parse_series(b_last_raw)
         safe_l_avg = max(league_avg, 1.0)
+        home_share = float(cfg.get("home_share", 0.50))
+        away_share = 1.0 - home_share
+        base_home = safe_l_avg * home_share
+        base_away = safe_l_avg * away_share
         ref_delta = ((ref_avg - safe_l_avg) * 0.6) if (cfg["referee"] and use_ref and referee.strip()) else 0.0
         a_mixed = a_season * (1 - w_last) + a_last * w_last; b_mixed = b_season * (1 - w_last) + b_last * w_last
-        att_a = a_mixed / (safe_l_avg / 2.0)
-        att_b = b_mixed / (safe_l_avg / 2.0)
+        att_a = a_mixed / base_home if base_home > 0 else 1.0
+        att_b = b_mixed / base_away if base_away > 0 else 1.0
         if a_opp > 0 and b_opp > 0:
-            def_b = min(3.0, max(0.25, b_opp / (safe_l_avg / 2.0)))
-            def_a = min(3.0, max(0.25, a_opp / (safe_l_avg / 2.0)))
-            exp_a = (att_a * def_b) * (safe_l_avg / 2.0)
-            exp_b = (att_b * def_a) * (safe_l_avg / 2.0)
-            opp_note = "✅ Нормированная модель: атака × оборона (данные по сопернику с обеих сторон)."
+            def_b = min(3.0, max(0.25, b_opp / base_home))
+            def_a = min(3.0, max(0.25, a_opp / base_away))
+            exp_a = (att_a * def_b) * base_home
+            exp_b = (att_b * def_a) * base_away
+            opp_note = f"✅ Нормированная модель: атака × оборона (home_share={home_share:.2f})."
         elif a_opp > 0 or b_opp > 0:
             if b_opp > 0:
-                exp_a = (att_a * min(3.0, max(0.25, b_opp / (safe_l_avg / 2.0)))) * (safe_l_avg / 2.0)
+                exp_a = (att_a * min(3.0, max(0.25, b_opp / base_home))) * base_home
             else:
                 exp_a = a_mixed
             if a_opp > 0:
-                exp_b = (att_b * min(3.0, max(0.25, a_opp / (safe_l_avg / 2.0)))) * (safe_l_avg / 2.0)
+                exp_b = (att_b * min(3.0, max(0.25, a_opp / base_away))) * base_away
             else:
                 exp_b = b_mixed
             opp_note = cfg["label_opp_note_one"]
         else:
-            exp_a = att_a * (safe_l_avg / 2.0)
-            exp_b = att_b * (safe_l_avg / 2.0)
+            exp_a = att_a * base_home
+            exp_b = att_b * base_away
             opp_note = cfg["label_opp_note_none"]
         base_lam = exp_a + exp_b
         lam = base_lam * (1 - shrink_k * (base_lam / safe_l_avg - 1))
@@ -769,8 +770,7 @@ with tab_hist:
                         msg += f" (Пропущено без лиги: {skipped_no_league} — укажите колонку league в CSV.)"
                     st.info(msg)
             st.caption("ℹ️ Онлайн-проверка ищет завершённый матч в окне ±10 дней от даты сохранения. "
-                       "Для CSV/ручных ставок нужна колонка `league` в CSV или эвристика по имени хозяина (АПЛ). "
-                       "Если ID команд не найдены — они подтягиваются по названиям через ESPN.")
+                       "Для CSV/ручных ставок нужна колонка `league` в CSV или эвристика по имени хозяина (АПЛ).")
 
         settled = df_hist[df_hist["result"].isin(("WIN", "LOSS", "PUSH"))].copy()
         ts = pd.to_numeric(settled.get("stake"), errors="coerce").fillna(0).sum() if not settled.empty else 0.0
@@ -839,7 +839,6 @@ with tab_hist:
                 is_over = "OVER" in str(row_dict.get("recommendation", ""))
                 odds = float(pd.to_numeric(row_dict.get("odds_over" if is_over else "odds_under"), errors="coerce") or 1.0)
                 val_raw = row_dict.get(actual_col)
-                # Пересчитываем результат всегда, если введено фактическое значение (даже если раньше было WIN/LOSS)
                 if pd.notna(val_raw):
                     try:
                         c_val = float(val_raw)
