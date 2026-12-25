@@ -465,7 +465,7 @@ def load_history(path, sport):
             if c in df.columns: df[c] = pd.to_numeric(df[c], errors="coerce")
         for c in ("home_id", "away_id"):
             if c in df.columns:
-                s = df[c].astype(str).str.strip()
+                s = df[c].fillna("").astype(str).str.strip()
                 s = s.mask(s.isin(("nan", "None", "<NA>", "")), "")
                 df[c] = s.where(~s.str.endswith(".0"), s.str[:-2])
         if "datetime" in df.columns:
