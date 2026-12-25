@@ -1,5 +1,5 @@
-streamlit>=1.30.0
-requests
+streamlit>=1.30
 pandas
-lxml
-html5lib
+altair
+requests
+curl_cffi
