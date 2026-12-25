@@ -463,6 +463,11 @@ def load_history(path, sport):
             if c in df.columns: df[c] = pd.to_numeric(df[c], errors="coerce")
         for c in ACTUAL_COLS:
             if c in df.columns: df[c] = pd.to_numeric(df[c], errors="coerce")
+        for c in ("home_id", "away_id"):
+            if c in df.columns:
+                s = df[c].astype(str).str.strip()
+                s = s.mask(s.isin(("nan", "None", "<NA>", "")), "")
+                df[c] = s.where(~s.str.endswith(".0"), s.str[:-2])
         if "datetime" in df.columns:
             df["datetime"] = pd.to_datetime(df["datetime"], errors="coerce", format="mixed")
         if len(df) > HISTORY_WARN_ROWS:
@@ -471,6 +476,31 @@ def load_history(path, sport):
     except Exception as e:
         set_flash("error", f"Не удалось прочитать историю: {e}")
         return pd.DataFrame(columns=list(HISTORY_FIELDNAMES))
+
+def _settle_row(hist, idx, act_val):
+    """Закрывает ставку: рассчитывает result/profit по фактическому тоталу.
+    Используется и онлайн-проверкой, и ручным «Зафиксировать»."""
+    hist.loc[idx, "result"], hist.loc[idx, "profit"] = pd.NA, pd.NA
+    try:
+        ln = float(hist.loc[idx, "line"])
+    except (TypeError, ValueError):
+        return
+    val = float(act_val)
+    rec = str(hist.loc[idx, "recommendation"])
+    if "OVER" in rec:
+        side, odds_col = "OVER", "odds_over"
+    elif "UNDER" in rec:
+        side, odds_col = "UNDER", "odds_under"
+    else:
+        return
+    if ln == int(ln) and val == ln:
+        hist.loc[idx, "result"], hist.loc[idx, "profit"] = "PUSH", 0.0
+        return
+    hit = (val > ln) if side == "OVER" else (val < ln)
+    stk = float(hist.loc[idx, "stake"] or 0)
+    odds = float(hist.loc[idx, odds_col] or 0)
+    hist.loc[idx, "result"] = "WIN" if hit else "LOSS"
+    hist.loc[idx, "profit"] = (stk * (odds - 1) if hit else -stk) if odds > 0 else 0.0
 
 def append_history(path, record):
     import csv as _csv
@@ -1042,7 +1072,11 @@ with st.expander("✅ Результаты ставок (закрытие)", exp
         st.dataframe(unsettled[["datetime", "match", "recommendation", "line", "lam", "p_over", "p_under", "kelly_pct", "stake"]], use_container_width=True)
         if st.button("🔎 Проверить результаты онлайн"):
             def _find_actual(row):
-                if not row.get("league_slug") or pd.isna(row.get("home_id")): return None
+                hid = str(row.get("home_id") or "").strip()
+                aid = str(row.get("away_id") or "").strip()
+                if hid.endswith(".0"): hid = hid[:-2]
+                if aid.endswith(".0"): aid = aid[:-2]
+                if not row.get("league_slug") or not hid: return None
                 dr = row["datetime"].strftime("%Y%m%d")
                 try:
                     r = requests.get(f"{ESPN_BASE_URL}/{row['league_slug']}/scoreboard", params={"dates": dr, "limit": 300}, headers=HEADERS, timeout=12)
@@ -1051,7 +1085,7 @@ with st.expander("✅ Результаты ставок (закрытие)", exp
                         comps = ev.get("competitions", ())
                         if not comps or not comps[0].get("status", {}).get("type", {}).get("completed"): continue
                         tids = {str(c.get("team", {}).get("id")) for c in comps[0].get("competitors", ())}
-                        if str(row["home_id"]) in tids and str(row["away_id"]) in tids:
+                        if hid in tids and aid in tids:
                             sr = requests.get(f"{ESPN_BASE_URL}/{row['league_slug']}/summary", params={"event": ev["id"]}, headers=HEADERS, timeout=12)
                             if sr.status_code != 200: return None
                             data = _extract_stat_from_boxscore(sr.json(), cfg["stat_keys"])
@@ -1065,10 +1099,12 @@ with st.expander("✅ Результаты ставок (закрытие)", exp
             else:
                 for i, val in found.items():
                     hist.loc[i, act] = val
-                # Багфикс №2: найденные результаты сразу пишутся в CSV, а не только в память
+                    _settle_row(hist, i, val)
+                # Багфикс №2 + автозакрытие: факт, исход и profit пишутся в CSV в один клик
                 try:
                     hist.reindex(columns=list(HISTORY_FIELDNAMES)).to_csv(history_path(sport_choice), index=False, encoding="utf-8-sig")
-                    set_flash("success", f"Найдено результатов: {len(found)} — сохранены в CSV. При необходимости скорректируйте вручную ниже.")
+                    closed = sum(1 for i in found if str(hist.loc[i, "result"]) not in ("<NA>", "nan", "None"))
+                    set_flash("success", f"Найдено результатов: {len(found)} — закрыто автоматически: {closed}. Ставки учтены в калибровке.")
                 except Exception as e:
                     set_flash("error", f"Не удалось сохранить результаты в CSV: {e}")
         new_results = {}
@@ -1078,15 +1114,6 @@ with st.expander("✅ Результаты ставок (закрытие)", exp
         if st.button("💾 Зафиксировать результаты") and new_results:
             for i, val in new_results.items():
                 hist.loc[i, act] = val
-                ln = float(hist.loc[i, "line"])
-                if ln == int(ln) and val == ln:
-                    hist.loc[i, "result"], hist.loc[i, "profit"] = "PUSH", 0.0
-                else:
-                    side = "OVER" if "OVER" in str(hist.loc[i, "recommendation"]) else "UNDER"
-                    hit = (val > ln) if side == "OVER" else (val < ln)
-                    stk = float(hist.loc[i, "stake"] or 0)
-                    odds_val = float(hist.loc[i, "odds_over"] if side == "OVER" else hist.loc[i, "odds_under"])
-                    hist.loc[i, "result"] = "WIN" if hit else "LOSS"
-                    hist.loc[i, "profit"] = (stk * (odds_val - 1) if hit else -stk) if not pd.isna(odds_val) else 0.0
+                _settle_row(hist, i, val)
             hist.reindex(columns=list(HISTORY_FIELDNAMES)).to_csv(history_path(sport_choice), index=False, encoding="utf-8-sig")
             set_flash("success", "Результаты зафиксированы.")
