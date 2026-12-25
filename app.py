@@ -86,7 +86,7 @@ SPORT_CONFIG = {
         "history_file": "fouls_bets_history_v5.csv",
         "stat_keys": ("foulsCommitted", "fouls"),
         "nb_threshold": 1.03, "default_line": 24.5, "default_league_avg": 24.0, "default_team_avg": 12.0, "variance_mult": 1.3,
-        "home_share": 0.475,  # фолы: гости фолят на ~5% больше; автокалибруется по лиге (home_share_live)
+        "home_share": 0.475,
         "csv_required": {"team", "home_fouls", "away_fouls"}, "csv_league_col": "league",
         "csv_sample": "team,league,home_fouls,away_fouls,home_drawn,away_drawn,last_5\nTeam A,eng.1,13.5,14.2,11.8,12.0,14 12 15 13 14\nTeam B,eng.1,11.0,12.4,13.1,12.5,11 13 12 10 14",
         "csv_template_name": "fouls_template.csv", "csv_home_col": "home_fouls", "csv_away_col": "away_fouls",
@@ -178,7 +178,6 @@ def kelly_with_push(p_win, p_lose, odds, p_push=0.0):
 
 
 def fit_platt(probs, outcomes, iters=500, lr=0.5):
-    # Platt-скейлинг: p_cal = sigmoid(a*logit(p) + b). GD с ранней остановкой по BCE loss.
     xs = []
     for p in probs:
         p = min(max(float(p), 1e-4), 1 - 1e-4)
@@ -203,7 +202,6 @@ def fit_platt(probs, outcomes, iters=500, lr=0.5):
 
 
 def platt_apply(p, a, b, n):
-    # Применение Platt с шринком к идентичному преобразованию при малом N.
     w = n / (n + 50.0)
     a *= w; b *= w
     p = min(max(float(p), 1e-4), 1 - 1e-4)
@@ -330,7 +328,6 @@ def fetch_team_stats_espn(league_slug, team_id, is_home_target, stat_keys):
     opp_avg = sum(venue_opp) / len(venue_opp) if venue_opp else 0.0
 
     def _pooled_var(pairs):
-        # Пул дисперсий по степеням свободы вместо max: max систематически завышал дисперсию
         vals = [(v, n) for v, n in pairs if v is not None and n >= 2]
         if not vals: return None, 0
         if len(vals) == 1: return vals[0][0], vals[0][1]
@@ -400,8 +397,6 @@ def fetch_season_league_avg(league_slug, fallback_avg, stat_keys):
 
 
 def _fbref_get_html(url):
-    # Скачивает страницу FBref: сначала curl_cffi с имитацией Chrome (обход TLS-отпечатка Cloudflare),
-    # затем обычный requests как резерв. Возвращает (html, error).
     time.sleep(1.5)
     cf_err = ""
     try:
@@ -426,8 +421,6 @@ def _fbref_get_html(url):
 
 @st.cache_data(ttl=3600)
 def _fbref_team_row(league_slug, team_name, is_home_target, sport):
-    # FBref даёт сезон в целом (без разбивки дом/гости): раскладываем по home_share.
-    # Оборона недоступна: opp_avg = 0 -> модель уходит в ветку нормированной атаки.
     url = FBREF_LEAGUES_MAP.get(league_slug)
     if not url: return None, "нет в карте"
     try:
@@ -457,10 +450,7 @@ def _fbref_team_row(league_slug, team_name, is_home_target, sport):
         hs = float(cfg.get("home_share", 0.5))
         share = hs if is_home_target else (1.0 - hs)
         season_avg = total / n90 if n90 > 0 else None
-        venue_avg = season_avg * (share / 0.5)  # относительный перекос по площадке
-        # ФИКС: venue_games = n90/2, а не n90 * share/0.5 (~2x завышение).
-        # Для консервативности можно 0.25: FBref — агрегат без venue-разбивки, поэтому
-        # доверие к нему ниже, чем к реальным домашним наблюдениям ESPN.
+        venue_avg = season_avg * (share / 0.5)
         venue_games = int(round(n90 * 0.5))
         return {"season_avg": round(season_avg, 2), "season_avg_venue": round(venue_avg, 2),
                 "venue_games": venue_games, "last_10": None, "last10_use": None,
@@ -513,7 +503,6 @@ def append_history(path, record):
 
 
 def record_matches(league_slug, teams_ids, sport):
-    # Загружает расписание ESPN для выбранных команд: ближайшие незавершённые матчи (для контекста и записи в историю).
     def get_fix(tid):
         try:
             r = requests.get(f"{ESPN_BASE_URL}/{league_slug}/teams/{tid}/schedule", headers=HEADERS, timeout=12)
@@ -537,7 +526,7 @@ def record_matches(league_slug, teams_ids, sport):
     return fix_a, fix_b
 
 
-# ---------- CSV: шаблон и импорт ----------
+# ---------- CSV ----------
 
 def make_csv_template(sport):
     cfg = SPORT_CONFIG[sport]
@@ -594,15 +583,16 @@ def csv_team_data(df, team, league_slug, is_home_target, sport):
     try:
         last_vals = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", last_raw)][:10]
     except Exception: pass
+    # ФИКС: пробрасываем last_vals в last10_use, чтобы UI-поле ввода подхватило серию из CSV
     return {"season_avg": round(season_avg, 2), "season_avg_all": round(season_avg, 2),
-            "opp_avg": opp_avg, "last_10": last_vals, "last10_use": None,
+            "opp_avg": opp_avg, "last_10": last_vals, "last10_use": last_vals or None,
             "last10_is_venue": False,
             "venue_totals": [], "found_games": 0, "venue_games": 0,
             "season_var": None, "season_var_n": None, "venue_var": None, "venue_var_n": None,
             "source": "csv"}
 
 
-# ---------- Инициализация состояния и интерфейс ----------
+# ---------- Инициализация состояния ----------
 
 def init_state():
     defaults = {
@@ -711,7 +701,6 @@ with st.sidebar:
         st.session_state["team_a"] = team_a
         st.session_state["team_b"] = team_b
 
-    # Среднее лиги
     manual_avg = st.number_input(cfg["label_league_avg"], min_value=0.5, max_value=80.0, step=0.1,
                                  value=float(st.session_state["league_avg"] or cfg["default_league_avg"]))
     if st.button("📈 Загрузить среднее лиги онлайн"):
@@ -731,8 +720,6 @@ with st.sidebar:
             st.session_state["league_avg"] = manual_avg
             st.session_state[f"home_share_live_{sport_choice}"] = None
             set_flash("info", "Для FBref/CSV среднее лиги берётся вручную.")
-
-# ---------- Основная колонка ----------
 
 st.header("📥 Данные матча")
 
@@ -763,7 +750,6 @@ if source in ("ESPN (онлайн)", "FBref (онлайн)") and st.session_stat
                     set_flash("error", f"FBref: {s_a.get('error')}. Используйте ESPN или CSV.")
                     s_a, s_b = None, None
                 else:
-
                     def _norm_fbref(res):
                         if res.get("error"): return None
                         return {"season_avg": res.get("season_avg_venue", res.get("season_avg")),
@@ -801,8 +787,14 @@ elif source == "CSV-файл":
                 set_flash("error", f"В CSV не найдены строки для: {team_a if s_a is None else ''} {team_b if s_b is None else ''}".strip())
             else:
                 st.session_state["a_stats"], st.session_state["b_stats"] = s_a, s_b
-                for pref in ("a_n_venue", "b_n_venue", "a_totals", "b_totals", "a_season_var", "b_season_var", "a_var_n", "b_var_n"):
-                    st.session_state[f"{pref}_{sport_choice}"] = [] if pref.endswith("totals") else None
+                st.session_state[f"a_n_venue_{sport_choice}"] = 0
+                st.session_state[f"b_n_venue_{sport_choice}"] = 0
+                st.session_state[f"a_totals_{sport_choice}"] = []
+                st.session_state[f"b_totals_{sport_choice}"] = []
+                st.session_state[f"a_season_var_{sport_choice}"] = None
+                st.session_state[f"b_season_var_{sport_choice}"] = None
+                st.session_state[f"a_var_n_{sport_choice}"] = None
+                st.session_state[f"b_var_n_{sport_choice}"] = None
                 set_flash("success", "Данные из CSV загружены.")
 
 a_stats = st.session_state.get("a_stats")
@@ -885,13 +877,13 @@ with tab_calc:
                 base_home, base_away = safe_l_avg * home_share, safe_l_avg * away_share
                 ref_mult = 1.0
                 if cfg["referee"] and use_ref and referee.strip() and ref_avg and ref_avg > 0:
-                    # Судья мультипликативно, с шринком (условно n_ref=15 -> ослабление 15/25)
                     ref_mult = 1.0 + 0.6 * (ref_avg - safe_l_avg) / safe_l_avg * (15.0 / 25.0)
 
                 def _shrunk(avg, n, base, k=8.0):
-                    # ФИКС: при n=0 возвращаем base (априорное среднее), а не avg
+                    # ФИКС: значение задано (CSV/ручной ввод), но n неизвестен -> берём как есть.
+                    # Шринк применяется только когда n реально известно (ESPN/FBref).
                     if avg is None: return base
-                    if not n or n <= 0: return base
+                    if not n or n <= 0: return avg
                     return (n * avg + k * base) / (n + k)
 
                 n_a_venue = int(st.session_state.get(f"a_n_venue_{sport_choice}", 0) or 0)
@@ -906,8 +898,6 @@ with tab_calc:
                 att_a = a_mixed / base_home if base_home > 0 else 1.0
                 att_b = b_mixed / base_away if base_away > 0 else 1.0
                 if a_opp_s > 0 and b_opp_s > 0:
-                    # Базы корректны: b_opp — «что соперники-ХОЗЯЕВА берут у B» -> их база base_home;
-                    # a_opp — «что гости берут у A» -> их база base_away. Менять местами нельзя.
                     def_b = min(3.0, max(0.25, b_opp_s / base_home))
                     def_a = min(3.0, max(0.25, a_opp_s / base_away))
                     exp_a = (att_a * def_b) * base_home
@@ -942,15 +932,11 @@ with tab_calc:
                     auto_var = ((var_a if var_a is not None else a_mixed * vm) + (var_b if var_b is not None else b_mixed * vm))
                     var_source = "дисперсии сторон (сезон / последние матчи)"
                     var_n_total = int(n_var_a or 0) + int(n_var_b or 0)
-                # Шринк дисперсии к лямбде: при пуассоновских счётчиках базовая дисперсия = λ
                 k_var = 10.0
                 auto_var = max(0.1, (max(var_n_total, 1) * auto_var + k_var * lam) / (max(var_n_total, 1) + k_var))
                 nb_thr = cfg["nb_threshold"]
-                # Порог Poisson -> NegBin по значимости превышения дисперсии над лямбдой
                 use_nb = auto_var > lam * (1.0 + 2.0 / math.sqrt(max(var_n_total, 4)))
                 dist_name = "NegBin" if use_nb else "Poisson"
-                # ФИКС: n_eff = сумма источников (сезон + last10), с понижением доверия к last10,
-                # если оно не venue-фильтрованное (fallback на общие матчи).
                 a_venue_last10 = bool((a_stats or {}).get("last10_is_venue", True))
                 b_venue_last10 = bool((b_stats or {}).get("last10_is_venue", True))
                 a_last_n_eff = (a_last_n or 0) * (1.0 if a_venue_last10 else 0.5)
@@ -963,7 +949,7 @@ with tab_calc:
                     p_o, p_p, p_u = calculate_probabilities(lam, line, nb_thr, auto_var if use_nb else None)
                 else:
                     shape = (lam / se_lam) ** 2; scale = (se_lam ** 2) / lam
-                    rng = random.Random(20261)  # фиксированный сид: p стабильны между пересчётами
+                    rng = random.Random(20261)
                     draws = [max(0.1, rng.gammavariate(shape, scale)) for _ in range(240)]
                     ps_o, ps_p, ps_u = [], [], []
                     for ld in draws:
@@ -1001,8 +987,6 @@ with tab_calc:
                         if _fit_u is not None:
                             p_u = platt_apply(p_u, *_fit_u, _n_u)
                             platt_note += f" | Platt UNDER: a={_fit_u[0]:+.2f}, b={_fit_u[1]:+.2f} (N={_n_u})"
-                        # ФИКС: ренормализация — независимые Platt-калибровки p_o и p_u не дают
-                        # p_o + p_p + p_u = 1; без этого EV/Kelly завышены.
                         _s = p_o + p_p + p_u
                         if _s > 0:
                             p_o, p_p, p_u = p_o / _s, p_p / _s, p_u / _s
