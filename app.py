@@ -26,7 +26,7 @@ MAX_WORKERS_LEAGUE = 8
 MAX_WORKERS_MONTHS = 6
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
-ESPN_BASE_URL = "".join(("https:", "//", "site.api.", "espn", ".com/apis/site/v2/sports/soccer"))
+ESPN_BASE_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 
 LEAGUES_MAP = {
     "🇬🇧 Англия — Премьер-лига (EPL)": "eng.1", "🇬🇧 Англия — Чемпионшип": "eng.2",
@@ -270,7 +270,7 @@ def fetch_teams_espn(league_slug):
 def _sched_completed_ids(sched_json, league_slug):
     events = sorted(sched_json.get("events", ()), key=lambda x: x.get("date", ""))
     is_uefa = league_slug.startswith("uefa.")
-    root = league_slug.split(".") + "."
+    root = league_slug.split(".")[0] + "."
     ids = []
     for ev in events:
         comps = ev.get("competitions", ())
@@ -306,8 +306,8 @@ def fetch_team_stats_espn(league_slug, team_id, is_home_target, stat_keys):
     try:
         resp = requests.get(f"{ESPN_BASE_URL}/{league_slug}/teams/{team_id}/schedule", headers=HEADERS, timeout=15)
         sched = resp.json()
-    except Exception:
-        return {"error": "ошибка запроса", "found_games": 0}
+    except Exception as e:
+        return {"error": str(e), "found_games": 0}
     if resp.status_code != 200:
         return {"error": f"HTTP {resp.status_code}", "found_games": 0}
     completed_ids = _sched_completed_ids(sched, league_slug)
@@ -417,9 +417,9 @@ def fetch_season_league_avg(league_slug, fallback_avg, stat_keys):
         rows = [x for x in results if x is not None]
         if len(rows) < 10:
             return fallback_avg, 0, None, None
-        totals = [x for x in rows]
-        home_vals = [x for x in rows if x is not None]
-        away_vals = [x for x in rows if x is not None]
+        totals = [x[0] for x in rows]
+        home_vals = [x[1] for x in rows if x[1] is not None]
+        away_vals = [x[2] for x in rows if x[2] is not None]
         l_avg_out = round(sum(totals) / len(totals), 2)
         h_avg_out = round(sum(home_vals) / len(home_vals), 2) if len(home_vals) >= 10 else None
         a_avg_out = round(sum(away_vals) / len(away_vals), 2) if len(away_vals) >= 10 else None
@@ -498,13 +498,13 @@ def get_team_fbref_fallback(league_slug, team_name, sport):
         return lower_map[target], None
     close = difflib.get_close_matches(str(team_name), names, n=3, cutoff=0.6)
     if len(close) == 1:
-        return close, None
-    first_word = str(team_name).split() if str(team_name).split() else ""
+        return close[0], None
+    words = str(team_name).split()
+    first_word = words[0].lower() if words else ""
     if first_word:
-        first_word = first_word.lower()
-        cands = [n for n in names if n.lower().split() == first_word] if any(n.lower().split() == first_word for n in names if n.split()) else [n for n in names if first_word in n.lower()]
+        cands = [n for n in names if n.lower().split()[0] == first_word] if any(n.split() and n.lower().split()[0] == first_word for n in names) else [n for n in names if first_word in n.lower()]
         if len(cands) == 1:
-            return cands, None
+            return cands[0], None
         if len(cands) > 1:
             return None, f"неоднозначно ({team_name}): кандидаты — {', '.join(cands)}. Уточните название."
     if close:
@@ -521,7 +521,7 @@ def fetch_team_stats_fbref(league_slug, team_name, is_home_target, sport):
         table, err2 = fetch_league_table_fbref(league_slug, sport)
         if err2:
             return {"error": err2, "found_games": 0}
-        row = table[table["Squad"].astype(str) == name].iloc
+        row = table[table["Squad"].astype(str) == name].iloc[0]
         n90 = float(row["90s"])
         total_per90 = float(row["avg"])
         if n90 <= 0 or total_per90 <= 0:
@@ -616,8 +616,9 @@ def append_history(path, record):
 
 
 def make_csv_template(sport):
+    import io
     cfg = SPORT_CONFIG[sport]
-    df = pd.read_csv(__import__("io").StringIO(cfg["csv_sample"]))
+    df = pd.read_csv(io.StringIO(cfg["csv_sample"]))
     path = os.path.join(BASE_DIR, cfg["csv_template_name"])
     df.to_csv(path, index=False, encoding="utf-8-sig")
     return path
@@ -702,10 +703,10 @@ def init_state():
         if k not in st.session_state:
             st.session_state[k] = v
     for s in SPORT_CONFIG:
-        for pref in ("home_share_live", "a_n_venue", "b_n_venue", "a_totals", "b_totals", "a_season_var", "b_season_var", "a_var_n", "b_var_n"):
+        for pref in ("home_share_live", "a_n_venue", "b_n_venue", "a_season_var", "b_season_var", "a_var_n", "b_var_n"):
             key = f"{pref}_{s}"
             if key not in st.session_state:
-                st.session_state[key] = None if pref not in ("a_totals", "b_totals") else []
+                st.session_state[key] = None
 
 
 init_state()
@@ -717,31 +718,42 @@ SPORT_LABELS = {"corners": "🚩 Угловые", "fouls": "⚽ Фолы"}
 sport_choice = st.sidebar.radio("Ставка", list(SPORT_LABELS), format_func=lambda s: SPORT_LABELS[s])
 if sport_choice != st.session_state["sport_choice"]:
     st.session_state["sport_choice"] = sport_choice
-    for k in ("league", "teams", "teams_source", "csv_df", "team_a", "team_b", "a_stats", "b_stats", "league_avg", "pending_rec"):
+    for k in ("league", "teams", "teams_source", "csv_df", "team_a", "team_b",
+              "a_stats", "b_stats", "league_avg", "pending_rec"):
         st.session_state[k] = None if k != "teams" else {}
     st.rerun()
 
 cfg = SPORT_CONFIG[sport_choice]
 
-# --- Ключи виджетов: инициализация ДО создания виджетов, через «pending» ---
+# --- Ключи виджетов: инициализация и перенос pending ДО создания виджетов ---
 avg_key = f"league_avg_input_{sport_choice}"
 AS_KEY = f"a_season_input_{sport_choice}"
 AO_KEY = f"a_opp_input_{sport_choice}"
 BS_KEY = f"b_season_input_{sport_choice}"
 BO_KEY = f"b_opp_input_{sport_choice}"
 
-for pk, sk, default_val in [
-    (f"pending_league_avg_{sport_choice}", avg_key, float(cfg["league_avg_map"].get(st.session_state.get("league", "eng.1"), cfg["default_league_avg"]))),
-    (f"pending_a_season_{sport_choice}", AS_KEY, float(cfg["default_team_avg"])),
-    (f"pending_a_opp_{sport_choice}", AO_KEY, 0.0),
-    (f"pending_b_season_{sport_choice}", BS_KEY, float(cfg["default_team_avg"])),
-    (f"pending_b_opp_{sport_choice}", BO_KEY, 0.0),
-]:
+_pending_map = [
+    (f"pending_league_avg_{sport_choice}", avg_key),
+    (f"pending_a_season_{sport_choice}", AS_KEY),
+    (f"pending_a_opp_{sport_choice}", AO_KEY),
+    (f"pending_b_season_{sport_choice}", BS_KEY),
+    (f"pending_b_opp_{sport_choice}", BO_KEY),
+]
+for pk, sk in _pending_map:
     if pk in st.session_state:
         st.session_state[sk] = st.session_state[pk]
         del st.session_state[pk]
-    elif sk not in st.session_state:
-        st.session_state[sk] = default_val
+
+if avg_key not in st.session_state:
+    st.session_state[avg_key] = float(cfg["league_avg_map"].get(st.session_state.get("league") or "eng.1", cfg["default_league_avg"]))
+if AS_KEY not in st.session_state:
+    st.session_state[AS_KEY] = float(cfg["default_team_avg"])
+if AO_KEY not in st.session_state:
+    st.session_state[AO_KEY] = 0.0
+if BS_KEY not in st.session_state:
+    st.session_state[BS_KEY] = float(cfg["default_team_avg"])
+if BO_KEY not in st.session_state:
+    st.session_state[BO_KEY] = 0.0
 
 # ---------- Сайдбар ----------
 
@@ -755,7 +767,7 @@ with st.sidebar:
 
     league_names = list(LEAGUES_MAP.keys())
     name_by_slug = {v: k for k, v in LEAGUES_MAP.items()}
-    cur_name = name_by_slug.get(st.session_state.get("league"), league_names)
+    cur_name = name_by_slug.get(st.session_state.get("league"), league_names[0])
     league_name = st.selectbox("Лига", league_names, index=league_names.index(cur_name) if cur_name in league_names else 0)
     league_slug = LEAGUES_MAP[league_name]
     if league_slug != st.session_state.get("league"):
@@ -767,8 +779,9 @@ with st.sidebar:
         st.session_state["b_stats"] = None
         st.session_state["league_avg"] = None
         st.session_state[f"home_share_live_{sport_choice}"] = None
-        # сброс pending, чтобы виджет пересоздался со значением новой лиги
-        for pk in [f"pending_league_avg_{sport_choice}", f"pending_a_season_{sport_choice}", f"pending_a_opp_{sport_choice}", f"pending_b_season_{sport_choice}", f"pending_b_opp_{sport_choice}"]:
+        if avg_key in st.session_state:
+            del st.session_state[avg_key]
+        for pk, sk in _pending_map:
             if pk in st.session_state:
                 del st.session_state[pk]
         st.rerun()
@@ -791,8 +804,10 @@ with st.sidebar:
                 flt = st.text_input("Фильтр команд", "")
                 if flt:
                     team_names = difflib.get_close_matches(flt, team_names, n=20, cutoff=0.3) or team_names
-            team_a = st.selectbox("Команда A (дома)", team_names, index=0 if st.session_state.get("team_a") not in team_names else team_names.index(st.session_state.get("team_a")))
-            team_b = st.selectbox("Команда B (в гостях)", team_names, index=0 if st.session_state.get("team_b") not in team_names else team_names.index(st.session_state.get("team_b")))
+            i_a = team_names.index(st.session_state["team_a"]) if st.session_state.get("team_a") in team_names else 0
+            i_b = team_names.index(st.session_state["team_b"]) if st.session_state.get("team_b") in team_names else 0
+            team_a = st.selectbox("Команда A (дома)", team_names, index=i_a)
+            team_b = st.selectbox("Команда B (в гостях)", team_names, index=i_b)
             st.session_state["team_a"] = team_a
             st.session_state["team_b"] = team_b
 
@@ -823,10 +838,6 @@ with st.sidebar:
         st.session_state["team_a"] = team_a
         st.session_state["team_b"] = team_b
 
-    # --- Среднее лиги: виджет использует avg_key, запись идёт только через pending + rerun ---
-    default_for_league = float(cfg["league_avg_map"].get(league_slug, cfg["default_league_avg"]))
-    if avg_key not in st.session_state:
-        st.session_state[avg_key] = default_for_league
     manual_avg = st.number_input(cfg["label_league_avg"], min_value=0.5, max_value=80.0, step=0.1, key=avg_key)
     st.session_state["league_avg"] = manual_avg
 
@@ -836,14 +847,15 @@ with st.sidebar:
             with st.spinner("Считаю среднее лиги по завершённым матчам…"):
                 l_avg, l_n, h_avg, a_avg = fetch_season_league_avg(league_slug, manual_avg, cfg["stat_keys"])
             st.session_state["league_avg"] = l_avg
-            st.session_state[f"pending_league_avg_{sport_choice}"] = float(l_avg) if l_avg is not None else manual_avg
             st.session_state["league_n"] = l_n
+            st.session_state[f"pending_league_avg_{sport_choice}"] = float(l_avg) if l_avg is not None else manual_avg
             if h_avg is not None and a_avg is not None and (h_avg + a_avg) > 0:
-                st.session_state[f"home_share_live_{sport_choice}"] = h_avg / (h_avg + a_avg)
-                set_flash(f"success", f"Среднее лиги: {l_avg} (n={l_n}); домашняя доля: {st.session_state[f'home_share_live_{sport_choice}']: .3f} (автокалибровка).")
+                hs = h_avg / (h_avg + a_avg)
+                st.session_state[f"home_share_live_{sport_choice}"] = hs
+                set_flash("success", f"Среднее лиги: {l_avg} (n={l_n}); домашняя доля: {hs:.3f} (автокалибровка home_share).")
             else:
                 st.session_state[f"home_share_live_{sport_choice}"] = None
-                set_flash(f"info", f"Среднее лиги: {l_avg} (n={l_n}); разбивка дом/гости не получена.")
+                set_flash("info", f"Среднее лиги: {l_avg} (n={l_n}); разбивка дом/гости не получена — используется константа.")
         else:
             st.session_state["league_avg"] = manual_avg
             st.session_state[f"home_share_live_{sport_choice}"] = None
@@ -880,9 +892,7 @@ with main_c1:
             stat_keys = cfg["stat_keys"]
             teams_map = dict(st.session_state.get("teams") or {})
 
-            def _load_team(team, is_home):
-                if not team:
-                    return {"error": "нет команды", "found_games": 0}
+            def _load_one(team, is_home):
                 if source == "ESPN (онлайн)":
                     tid = teams_map.get(team)
                     if tid is None:
@@ -890,11 +900,11 @@ with main_c1:
                     return fetch_team_stats_espn(league_slug, tid, is_home, stat_keys)
                 return fetch_team_stats_fbref(league_slug, team, is_home, sport_choice)
 
+            # БЕЗ ThreadPoolExecutor: st.cache_data требует контекст сессии,
+            # из фонового потока он недоступен (NoSessionContext)
             with st.spinner("Скачиваю статистику…"):
-                with ThreadPoolExecutor(max_workers=2) as ex:
-                    f_a = ex.submit(_load_team, team_a, True)
-                    f_b = ex.submit(_load_team, team_b, False)
-                    r_a, r_b = f_a.result(), f_b.result()
+                r_a = _load_one(team_a, True) if team_a else None
+                r_b = _load_one(team_b, False) if team_b else None
             if r_a is not None:
                 st.session_state["a_stats"] = r_a
             if r_b is not None:
@@ -976,15 +986,10 @@ with main_c1:
         ref_mult = {"Обычный": 1.0, "Строгий (больше фолов)": 1.06, "Лояльный (меньше фолов)": 0.94}[ref_adj]
 
 with main_c2:
-    pc1, pc2, pc3, pc4 = st.columns(4)
-    with pc1:
-        line = st.number_input("Линия тотала", min_value=0.5, max_value=200.0, step=0.5, key=f"line_input_{sport_choice}")
-    with pc2:
-        odds_over = st.number_input("Кэф ТБ", min_value=1.01, max_value=50.0, step=0.01, key=f"odds_over_input_{sport_choice}")
-    with pc3:
-        odds_under = st.number_input("Кэф ТМ", min_value=1.01, max_value=50.0, step=0.01, key=f"odds_under_input_{sport_choice}")
-    with pc4:
-        bank = st.number_input("Банк (ед.)", min_value=1.0, max_value=10_000_000.0, step=10.0, key=f"bank_input_{sport_choice}")
+    line = st.number_input("Линия тотала", min_value=0.5, max_value=200.0, step=0.5, key=f"line_input_{sport_choice}")
+    odds_over = st.number_input("Кэф ТБ", min_value=1.01, max_value=50.0, step=0.01, key=f"odds_over_input_{sport_choice}")
+    odds_under = st.number_input("Кэф ТМ", min_value=1.01, max_value=50.0, step=0.01, key=f"odds_under_input_{sport_choice}")
+    bank = st.number_input("Банк (ед.)", min_value=1.0, max_value=10_000_000.0, step=10.0, key=f"bank_input_{sport_choice}")
     weight_last = st.slider("Вес последних матчей (0 = только сезон)", 0.0, 1.0, 0.3, 0.05, key=f"weight_last_input_{sport_choice}")
 
 # ---------- Расчёт ----------
@@ -1049,8 +1054,8 @@ else:
             if arr and len(arr) >= 5 and v is not None:
                 var_cands.append((float(v), len(arr)))
         if var_cands:
-            tot_n = sum(n for _, n in var_cands)
-            var = sum(v * n for v, n in var_cands) / tot_n
+            tot_n = sum(nn for _, nn in var_cands)
+            var = sum(vv * nn for vv, nn in var_cands) / tot_n
             var_src = "из данных"
         else:
             var = lam * cfg["variance_mult"]
@@ -1171,7 +1176,7 @@ with tab_calib:
         if st.button("🎓 Обучить калибровку на истории"):
             a_c, b_c = fit_platt(p, y)
             st.session_state[f"cal_params_{sport_choice}"] = {"a": a_c, "b": b_c, "n": len(y)}
-            set_flash(f"success", f"Калибровка обучена на {len(y)} ставках (a={a_c:.3f}, b={b_c:.3f}).")
+            set_flash("success", f"Калибровка обучена на {len(y)} ставках (a={a_c:.3f}, b={b_c:.3f}).")
         cal_now = st.session_state.get(f"cal_params_{sport_choice}")
         if cal_now:
             st.caption(f"Параметры: a={cal_now['a']:.3f}, b={cal_now['b']:.3f}, n={cal_now['n']}")
@@ -1208,7 +1213,7 @@ with tab_hist:
         idx_list = pending.index.tolist()
         labels = [f"#{i} {pending.loc[i, 'match']} · линия {pending.loc[i, 'line']} · {pending.loc[i, 'recommendation']}" for i in idx_list]
         sel = st.selectbox("Открытая ставка", labels, key=f"pending_sel_{sport_choice}")
-        sel_idx = idx_list[labels.index(sel)] if sel in labels else idx_list
+        sel_idx = idx_list[labels.index(sel)] if sel in labels else idx_list[0]
         cc1, cc2 = st.columns([1, 1])
         with cc1:
             actual_val = st.number_input(cfg["actual_col_label"], min_value=0.0, max_value=200.0, step=1.0, key=f"actual_input_{sport_choice}")
