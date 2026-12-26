@@ -597,8 +597,11 @@ SPORT_LABELS = {"corners": "🚩 Угловые", "fouls": "⚽ Фолы"}
 sport_choice = st.sidebar.radio("Ставка", list(SPORT_LABELS), format_func=lambda s: SPORT_LABELS[s])
 if sport_choice != st.session_state["sport_choice"]:
     st.session_state["sport_choice"] = sport_choice
-    for k in ("league", "teams", "team_a", "team_b", "a_stats", "b_stats", "league_avg", "pending_rec"):
-        st.session_state[k] = None
+    # Исправление NameError: сбрасываем и teams_source с csv_df — иначе после смены спорта
+    # оставшийся teams_source="espn" при пустом teams ломал основную колонку
+    for k in ("league", "teams", "teams_source", "csv_df", "team_a", "team_b",
+              "a_stats", "b_stats", "league_avg", "pending_rec"):
+        st.session_state[k] = None if k != "teams" else {}
     st.rerun()
 
 cfg = SPORT_CONFIG[sport_choice]
@@ -640,22 +643,9 @@ with st.sidebar:
         team_names = list(st.session_state["teams"].keys())
         if team_names:
             if len(team_names) > 20:
-                fkey = f"team_filter_{sport_choice}"
-                if fkey not in st.session_state:
-                    st.session_state[fkey] = ""
-                c_flt, c_clr = st.columns([4, 1])
-                flt = c_flt.text_input("Фильтр команд (подстрока)", key=fkey).strip().lower()
-
-                def _clear_filter():
-                    st.session_state[fkey] = ""  # on_click: виджет ещё не создан, запись разрешена
-
-                c_clr.button("✕", help="Очистить фильтр", on_click=_clear_filter, use_container_width=True)
+                flt = st.text_input("Фильтр команд", "")
                 if flt:
-                    matched = [n for n in team_names if flt in n.lower()]
-                    if matched:
-                        team_names = matched
-                    else:
-                        c_flt.caption("Ничего не найдено — показан полный список.")
+                    team_names = difflib.get_close_matches(flt, team_names, n=20, cutoff=0.3) or team_names
             team_a = st.selectbox("Команда A (дома)", team_names, index=0 if st.session_state["team_a"] not in team_names else team_names.index(st.session_state["team_a"]))
             team_b = st.selectbox("Команда B (в гостях)", team_names, index=0 if st.session_state["team_b"] not in team_names else team_names.index(st.session_state["team_b"]))
             st.session_state["team_a"] = team_a
@@ -688,24 +678,23 @@ with st.sidebar:
         st.session_state["team_b"] = team_b
 
     # Среднее лиги: при смене лиги подставляется константа из league_avg_map,
-    # онлайн-загрузка и ручной ввод перезаписывают поле и league_avg.
-    # ЗАПИСЬ В КЛЮЧ ВИДЖЕТА (avg_key) ДОПУСТИМА ТОЛЬКО ДО СОЗДАНИЯ ВИДЖЕТА
-    # или в on_click-колбэке (он выполняется до отрисовки виджетов).
+    # онлайн-загрузка и ручной ввод перезаписывают поле и league_avg
     avg_key = f"league_avg_input_{sport_choice}"
     default_for_league = float(cfg["league_avg_map"].get(league_slug, cfg["default_league_avg"]))
     if st.session_state["league_avg"] is None or avg_key not in st.session_state:
         st.session_state[avg_key] = default_for_league
-
-    def _load_league_avg():
-        """Колбэк кнопки онлайн-загрузки: выполняется до создания виджетов,
-        поэтому запись в st.session_state[avg_key] здесь не вызывает
-        StreamlitWidgetAlreadyInstantiatedError."""
-        cur = float(st.session_state.get(avg_key, default_for_league))
-        l_avg, l_n, h_avg, a_avg = fetch_season_league_avg(league_slug, cur, cfg["stat_keys"])
-        st.session_state["league_n"] = l_n
-        if l_avg is not None:
-            st.session_state[avg_key] = float(l_avg)
-            st.session_state["league_avg"] = float(l_avg)
+    manual_avg = st.number_input(cfg["label_league_avg"], min_value=0.5, max_value=80.0, step=0.1,
+                                 key=avg_key)
+    st.session_state["league_avg"] = manual_avg
+    use_league_btn = st.button("📈 Загрузить среднее лиги онлайн")
+    if use_league_btn:
+        if source == "ESPN (онлайн)":
+            with st.spinner("Считаю среднее лиги по завершённым матчам…"):
+                l_avg, l_n, h_avg, a_avg = fetch_season_league_avg(league_slug, manual_avg, cfg["stat_keys"])
+            st.session_state["league_avg"] = l_avg
+            st.session_state["league_n"] = l_n
+            st.session_state[avg_key] = float(l_avg) if l_avg is not None else manual_avg
+            st.rerun()
             if h_avg is not None and a_avg is not None and (h_avg + a_avg) > 0:
                 hs = h_avg / (h_avg + a_avg)
                 st.session_state[f"home_share_live_{sport_choice}"] = hs
@@ -714,27 +703,23 @@ with st.sidebar:
                 st.session_state[f"home_share_live_{sport_choice}"] = None
                 set_flash("info", f"Среднее лиги: {l_avg} (n={l_n}); разбивка дом/гости не получена — используется константа.")
         else:
-            set_flash("warning", "Онлайн-среднее не получено — в поле осталось прежнее значение.")
-
-    manual_avg = st.number_input(cfg["label_league_avg"], min_value=0.5, max_value=80.0, step=0.1,
-                                 key=avg_key)
-    st.session_state["league_avg"] = manual_avg
-    if source == "ESPN (онлайн)":
-        st.button("📈 Загрузить среднее лиги онлайн", on_click=_load_league_avg)
-    else:
-        st.button("📈 Загрузить среднее лиги онлайн",
-                  on_click=lambda: set_flash("info", "Для FBref/CSV среднее лиги берётся вручную."))
-
+            st.session_state["league_avg"] = manual_avg
+            st.session_state[f"home_share_live_{sport_choice}"] = None
+            set_flash("info", "Для FBref/CSV среднее лиги берётся вручную.")
     # ---------- Основная колонка ----------
 
 st.header("📥 Данные матча")
 a_stats = st.session_state.get("a_stats")
 b_stats = st.session_state.get("b_stats")
+# Страховка NameError: team_a/team_b определяются в сайдбаре условно —
+# задаём их из session_state до любого использования в основной колонке
+team_a = st.session_state.get("team_a")
+team_b = st.session_state.get("team_b")
 
 def _fmt_last(lst):
     return " ".join(f"{x:g}" for x in lst) if lst else ""
 
-if source in ("ESPN (онлайн)", "FBref (онлайн)") and st.session_state.get("teams_source") == "espn":
+if source in ("ESPN (онлайн)", "FBref (онлайн)") and st.session_state.get("teams_source") == "espn" and st.session_state.get("teams"):
     if st.button("Загрузить статистику команд", type="primary", disabled=not (team_a and team_b)):
         ids = st.session_state["teams"]
         id_a, id_b = ids.get(team_a), ids.get(team_b)
@@ -898,7 +883,6 @@ with tab_calc:
                     def_b = min(3.0, max(0.25, b_opp_s / base_home))
                     def_a = min(3.0, max(0.25, a_opp_s / base_away))
                     exp_a = (att_a * def_b) * base_home
-
                     exp_b = (att_b * def_a) * base_away
                     opp_note = f"✅ Нормированная модель: атака × оборона (home_share={home_share:.2f})."
                 elif a_opp_s > 0 or b_opp_s > 0:
