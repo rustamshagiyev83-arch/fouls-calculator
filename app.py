@@ -674,8 +674,15 @@ with st.sidebar:
         st.session_state["team_a"] = team_a
         st.session_state["team_b"] = team_b
 
+    # Среднее лиги: при смене лиги подставляется константа из league_avg_map,
+    # онлайн-загрузка и ручной ввод перезаписывают поле и league_avg
+    avg_key = f"league_avg_input_{sport_choice}"
+    default_for_league = float(cfg["league_avg_map"].get(league_slug, cfg["default_league_avg"]))
+    if st.session_state["league_avg"] is None or avg_key not in st.session_state:
+        st.session_state[avg_key] = default_for_league
     manual_avg = st.number_input(cfg["label_league_avg"], min_value=0.5, max_value=80.0, step=0.1,
-                                 value=float(st.session_state["league_avg"] or cfg["default_league_avg"]))
+                                 key=avg_key)
+    st.session_state["league_avg"] = manual_avg
     use_league_btn = st.button("📈 Загрузить среднее лиги онлайн")
     if use_league_btn:
         if source == "ESPN (онлайн)":
@@ -683,6 +690,8 @@ with st.sidebar:
                 l_avg, l_n, h_avg, a_avg = fetch_season_league_avg(league_slug, manual_avg, cfg["stat_keys"])
             st.session_state["league_avg"] = l_avg
             st.session_state["league_n"] = l_n
+            st.session_state[avg_key] = float(l_avg) if l_avg is not None else manual_avg
+            st.rerun()
             if h_avg is not None and a_avg is not None and (h_avg + a_avg) > 0:
                 hs = h_avg / (h_avg + a_avg)
                 st.session_state[f"home_share_live_{sport_choice}"] = hs
