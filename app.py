@@ -707,429 +707,358 @@ with st.sidebar:
             st.session_state[f"home_share_live_{sport_choice}"] = None
             set_flash("info", "Для FBref/CSV среднее лиги берётся вручную.")
     # ---------- Основная колонка ----------
+main_c1, main_c2 = st.columns([1.5, 1.0])
 
-st.header("📥 Данные матча")
-a_stats = st.session_state.get("a_stats")
-b_stats = st.session_state.get("b_stats")
-# Страховка NameError: team_a/team_b определяются в сайдбаре условно —
-# задаём их из session_state до любого использования в основной колонке
+AS_KEY = f"a_season_input_{sport_choice}"
+AO_KEY = f"a_opp_input_{sport_choice}"
+BS_KEY = f"b_season_input_{sport_choice}"
+BO_KEY = f"b_opp_input_{sport_choice}"
+
 team_a = st.session_state.get("team_a")
 team_b = st.session_state.get("team_b")
 
-def _fmt_last(lst):
-    return " ".join(f"{x:g}" for x in lst) if lst else ""
+with main_c1:
+    st.subheader(f"{team_a or 'Команда A'} 🆚 {team_b or 'Команда B'}")
+    s_a = st.session_state.get("a_stats")
+    s_b = st.session_state.get("b_stats")
 
-if source in ("ESPN (онлайн)", "FBref (онлайн)") and st.session_state.get("teams_source") == "espn" and st.session_state.get("teams"):
-    if st.button("Загрузить статистику команд", type="primary", disabled=not (team_a and team_b)):
-        ids = st.session_state["teams"]
-        id_a, id_b = ids.get(team_a), ids.get(team_b)
-        if not id_a or not id_b:
-            set_flash("error", "Не найдены id команд — перезагрузите список команд.")
-        else:
-            if source == "ESPN (онлайн)":
-                with st.spinner("Загружаю статистику…"):
-                    s_a = fetch_team_stats_espn(league_slug, id_a, True, cfg["stat_keys"])
-                    s_b = fetch_team_stats_espn(league_slug, id_b, False, cfg["stat_keys"])
-                if s_a.get("error") or s_b.get("error"):
-                    set_flash("error", f"ESPN: {s_a.get('error') or s_b.get('error')}")
-                    s_a, s_b = None, None
-            else:
-                with st.spinner("Парсинг FBref…"):
-                    s_a = fetch_team_stats_fbref(league_slug, team_a, True, sport_choice)
-                    s_b = fetch_team_stats_fbref(league_slug, team_b, False, sport_choice)
-                if s_a.get("error") or s_b.get("error"):
-                    set_flash("error", f"FBref: {s_a.get('error') or s_b.get('error')}. Используйте ESPN или CSV.")
-                    s_a, s_b = None, None
-            if s_a and s_b:
-                st.session_state["a_stats"], st.session_state["b_stats"] = s_a, s_b
-                st.session_state[f"a_n_venue_{sport_choice}"] = s_a.get("venue_games", 0)
-                st.session_state[f"b_n_venue_{sport_choice}"] = s_b.get("venue_games", 0)
-                st.session_state[f"a_totals_{sport_choice}"] = s_a.get("venue_totals", []) or []
-                st.session_state[f"b_totals_{sport_choice}"] = s_b.get("venue_totals", []) or []
-                st.session_state[f"a_season_var_{sport_choice}"] = s_a.get("season_var")
-                st.session_state[f"b_season_var_{sport_choice}"] = s_b.get("season_var")
-                st.session_state[f"a_var_n_{sport_choice}"] = s_a.get("season_var_n")
-                st.session_state[f"b_var_n_{sport_choice}"] = s_b.get("season_var_n")
-                if source == "ESPN (онлайн)":
-                    set_flash("success", f"A: матчей {s_a['found_games']} (на площадке {s_a['venue_games']}); B: {s_b['found_games']} ({s_b['venue_games']}).")
-                else:
-                    set_flash("success", "FBref: сезонные средние получены (без дом/гости — раскладка по home_share).")
-
-elif source == "CSV-файл":
-    if st.button("Загрузить статистику команд", type="primary", disabled=st.session_state.get("csv_df") is None or not (team_a and team_b)):
-        if st.session_state.get("csv_df") is None:
-            set_flash("error", "Сначала загрузите CSV-файл.")
-        else:
+    # Автозагрузка из CSV (без кнопки — данные уже локальные)
+    if source == "CSV-файл" and st.session_state.get("csv_df") is not None:
+        if team_a:
             s_a = csv_team_data(st.session_state["csv_df"], team_a, league_slug, True, sport_choice)
+        if team_b:
             s_b = csv_team_data(st.session_state["csv_df"], team_b, league_slug, False, sport_choice)
-            if s_a is None or s_b is None:
-                set_flash("error", f"В CSV не найдены строки для: {'' if s_a else (team_a or 'A')} {'' if s_b else (team_b or 'B')}")
+        if s_a: st.session_state["a_stats"] = s_a
+        if s_b: st.session_state["b_stats"] = s_b
+
+    if source in ("ESPN (онлайн)", "FBref (онлайн)"):
+        do_load = st.button("📥 Загрузить статистику команд", type="primary",
+                            disabled=not (team_a or team_b))
+        if not (team_a or team_b):
+            st.caption("Выберите команды в боковой панели, чтобы загрузить статистику.")
+        if do_load:
+            stat_keys = cfg["stat_keys"]
+            def _load_team(team, is_home):
+                if not team: return None
+                if source == "ESPN (онлайн)":
+                    tid = st.session_state["teams"].get(team)
+                    if tid is None:
+                        return {"error": "сначала загрузите список команд", "found_games": 0}
+                    return fetch_team_stats_espn(league_slug, tid, is_home, stat_keys)
+                return fetch_team_stats_fbref(league_slug, team, is_home, sport_choice)
+            with st.spinner("Скачиваю статистику…"):
+                with ThreadPoolExecutor(max_workers=2) as ex:
+                    f_a = ex.submit(_load_team, team_a, True)
+                    f_b = ex.submit(_load_team, team_b, False)
+                    r_a, r_b = f_a.result(), f_b.result()
+            if r_a is not None: st.session_state["a_stats"] = r_a
+            if r_b is not None: st.session_state["b_stats"] = r_b
+            errs = [f"{n}: {r['error']}" for n, r in ((team_a, r_a), (team_b, r_b)) if r and r.get("error")]
+            oks = [n for n, r in ((team_a, r_a), (team_b, r_b)) if r and not r.get("error")]
+            for e in errs: set_flash("warning", "ESPN/FBref: " + e)
+            if oks: set_flash("success", "Загружено: " + ", ".join(oks))
+            # Автозаполнение 4 полей значениями из загрузки (поля видны при любом источнике)
+            for r, k_s, k_o in ((r_a, AS_KEY, AO_KEY), (r_b, BS_KEY, BO_KEY)):
+                if r and not r.get("error"):
+                    st.session_state[k_s] = float(r.get("season_avg") or 0.0)
+                    st.session_state[k_o] = float(r.get("opp_avg") or 0.0)
+
+    # Информация о загруженной статистике
+    for name, r in ((team_a or "A", s_a), (team_b or "B", s_b)):
+        if r:
+            src = r.get("source", "espn")
+            if r.get("error"):
+                st.caption(f"⚠️ {name}: {r['error']} — используйте ручной ввод.")
             else:
-                st.session_state["a_stats"], st.session_state["b_stats"] = s_a, s_b
-                st.session_state[f"a_n_venue_{sport_choice}"] = 0
-                st.session_state[f"b_n_venue_{sport_choice}"] = 0
-                st.session_state[f"a_totals_{sport_choice}"] = []
-                st.session_state[f"b_totals_{sport_choice}"] = []
-                st.session_state[f"a_season_var_{sport_choice}"] = None
-                st.session_state[f"b_season_var_{sport_choice}"] = None
-                st.session_state[f"a_var_n_{sport_choice}"] = None
-                st.session_state[f"b_var_n_{sport_choice}"] = None
-                set_flash("success", "Данные из CSV загружены.")
+                parts = [f"**{name}** ({src})"]
+                if r.get("season_avg") is not None: parts.append(f"сезон: {r['season_avg']}")
+                if r.get("opp_avg"): parts.append(f"соперники: {r['opp_avg']}")
+                parts.append(f"матчей: {r.get('found_games', 0)}")
+                st.caption(" · ".join(parts))
 
-a_stats = st.session_state.get("a_stats")
-b_stats = st.session_state.get("b_stats")
-if a_stats or b_stats:
-    with st.expander("📊 Загруженная статистика (детали)"):
-        for side, s in (("A (дом)", a_stats), ("B (гости)", b_stats)):
-            if not s: continue
-            st.markdown(f"**{side}** — источник: {s.get('source', 'espn')}")
-            st.write({k: s.get(k) for k in ("season_avg", "season_avg_all", "opp_avg", "venue_games", "found_games", "season_var", "season_var_n", "venue_var", "venue_var_n")})
-            if s.get("last10_is_venue") is not None:
-                st.caption(f"Последние матчи для модели: {('по площадке' if s.get('last10_is_venue') else 'общие (fallback)')}: {_fmt_last(s.get('last10_use'))}")
+    st.markdown("### 🧮 Параметры и линии")
 
-st.header("🧮 Параметры и линии")
-c1, c2, c3, c4 = st.columns(4)
-with c1: line = st.number_input("Линия тотала", min_value=0.5, max_value=120.0, step=0.5, value=float(cfg["default_line"]))
-with c2: odds_o = st.number_input("Кф. OVER", min_value=1.01, max_value=50.0, step=0.01, value=1.90)
-with c3: odds_u = st.number_input("Кф. UNDER", min_value=1.01, max_value=50.0, step=0.01, value=1.90)
-with c4: bank = st.number_input("Банк", min_value=0.0, step=100.0, value=10000.0)
-
-s1, s2, s3 = st.columns(3)
-with s1: w_last = st.slider("Вес последних матчей", 0.0, 0.6, 0.35, 0.05)
-with s2: shrink_k = st.slider("Сглаживание λ к среднему лиги", 0.0, 0.5, 0.15, 0.05)
-with s3: use_platt = st.checkbox("Platt-рекалибровка из истории (N≥100)", value=False)
-
-context_mult, ctx = 1.0, "—"
-if cfg["match_context"]:
-    ctx = st.selectbox("Контекст матча", list(cfg["context_factors"].keys()))
-    context_mult = cfg["context_factors"][ctx]
-else:
-    st.caption("Контекст для этого спорта не используется.")
-
-referee, ref_avg, use_ref = "", 0.0, False
-if cfg["referee"]:
-    r1, r2, r3 = st.columns(3)
-    with r1: referee = st.text_input("Судья (для истории)", "")
-    with r2: ref_avg = st.number_input("Среднее фолов у судьи за сезон", min_value=0.0, max_value=80.0, step=0.5, value=0.0)
-    with r3: use_ref = st.checkbox("Учитывать судью", value=False)
-
-l1, l2 = st.columns(2)
-with l1: a_last_raw = st.text_input(f"{team_a or 'A'}: {cfg['label_last_a']}", value=_fmt_last((a_stats or {}).get("last10_use")))
-with l2: b_last_raw = st.text_input(f"{team_b or 'B'}: {cfg['label_last_b']}", value=_fmt_last((b_stats or {}).get("last10_use")))
-
-def _parse_or_none(raw):
-    if not str(raw).strip(): return None, None, 0
-    try: return parse_series(raw)
-    except ValueError: return None, None, 0
-
-a_last, a_last_var, a_last_n = _parse_or_none(a_last_raw)
-b_last, b_last_var, b_last_n = _parse_or_none(b_last_raw)
-
-a_season, b_season = (a_stats or {}).get("season_avg"), (b_stats or {}).get("season_avg")
-a_opp = float((a_stats or {}).get("opp_avg") or 0.0)
-b_opp = float((b_stats or {}).get("opp_avg") or 0.0)
-
-if source == "Ручной ввод":
+    # --- 4 поля ввода: видны ВСЕГДА, при любом источнике ---
+    st.session_state.setdefault(AS_KEY, float(cfg["default_team_avg"]))
+    st.session_state.setdefault(AO_KEY, 0.0)
+    st.session_state.setdefault(BS_KEY, float(cfg["default_team_avg"]))
+    st.session_state.setdefault(BO_KEY, 0.0)
     m1, m2, m3, m4 = st.columns(4)
-    with m1: a_season = st.number_input(cfg["label_team_a"], min_value=0.0, max_value=60.0, step=0.1, value=5.0)
-    with m2: a_opp = st.number_input(cfg["label_opp_a"].format(team_a=team_a or "A"), min_value=0.0, max_value=60.0, step=0.1, value=0.0)
-    with m3: b_season = st.number_input(cfg["label_team_b"], min_value=0.0, max_value=60.0, step=0.1, value=5.0)
-    with m4: b_opp = st.number_input(cfg["label_opp_b"].format(team_b=team_b or "B"), min_value=0.0, max_value=60.0, step=0.1, value=0.0)
+    with m1: a_season = st.number_input(cfg["label_team_a"], min_value=0.0, max_value=60.0, step=0.1, key=AS_KEY)
+    with m2: a_opp = st.number_input(cfg["label_opp_a"].format(team_a=team_a or "A"), min_value=0.0, max_value=60.0, step=0.1, key=AO_KEY)
+    with m3: b_season = st.number_input(cfg["label_team_b"], min_value=0.0, max_value=60.0, step=0.1, key=BS_KEY)
+    with m4: b_opp = st.number_input(cfg["label_opp_b"].format(team_b=team_b or "B"), min_value=0.0, max_value=60.0, step=0.1, key=BO_KEY)
+    if a_opp == 0.0 and b_opp == 0.0: st.caption(cfg["label_opp_note_none"])
+    elif a_opp == 0.0 or b_opp == 0.0: st.caption(cfg["label_opp_note_one"])
 
-if a_season is None and b_season is None:
-    st.warning("Нет сезонных средних — загрузите статистику или введите вручную.")
+    # --- последние матчи ---
+    l1, l2 = st.columns(2)
+    with l1: a_last_str = st.text_input(cfg["label_last_a"], key=f"a_last_input_{sport_choice}")
+    with l2: b_last_str = st.text_input(cfg["label_last_b"], key=f"b_last_input_{sport_choice}")
+    a_last_parsed, a_last_var, a_last_n = None, None, 0
+    b_last_parsed, b_last_var, b_last_n = None, None, 0
+    try:
+        if str(a_last_str).strip():
+            a_last_parsed, a_last_var, a_last_n = parse_series(a_last_str)
+    except ValueError as e:
+        st.caption(f"Поле «последние матчи» (A): {e}")
+    try:
+        if str(b_last_str).strip():
+            b_last_parsed, b_last_var, b_last_n = parse_series(b_last_str)
+    except ValueError as e:
+        st.caption(f"Поле «последние матчи» (B): {e}")
 
-tab_calc, tab_cal = st.tabs(["🧮 Расчёт", "📈 Калибровка"])
+    # --- контекст матча и судья ---
+    context_factor, ref_mult, referee_name = 1.0, 1.0, ""
+    if cfg["match_context"]:
+        context_label = st.selectbox("Контекст матча", list(cfg["context_factors"].keys()))
+        context_factor = float(cfg["context_factors"][context_label])
+    if cfg["referee"]:
+        r_c1, r_c2 = st.columns([1, 1])
+        with r_c1: referee_name = st.text_input("Судья (необязательно)", key=f"referee_input_{sport_choice}")
+        with r_c2:
+            ref_adj = st.selectbox("Стиль судьи", ["Обычный", "Строгий (больше фолов)", "Лояльный (меньше фолов)"],
+                                   key=f"ref_adj_input_{sport_choice}")
+        ref_mult = {"Обычный": 1.0, "Строгий (больше фолов)": 1.06, "Лояльный (меньше фолов)": 0.94}[ref_adj]
+
+with main_c2:
+    pc1, pc2, pc3, pc4 = st.columns(4)
+    with pc1: line = st.number_input("Линия тотала", min_value=0.5, max_value=200.0, step=0.5,
+                                     value=float(cfg["default_line"]), key=f"line_input_{sport_choice}")
+    with pc2: odds_over = st.number_input("Кэф ТБ", min_value=1.01, max_value=50.0, step=0.01,
+                                          value=1.90, key=f"odds_over_input_{sport_choice}")
+    with pc3: odds_under = st.number_input("Кэф ТМ", min_value=1.01, max_value=50.0, step=0.01,
+                                           value=1.90, key=f"odds_under_input_{sport_choice}")
+    with pc4: bank = st.number_input("Банк (ед.)", min_value=1.0, max_value=10_000_000.0, step=10.0,
+                                     value=100.0, key=f"bank_input_{sport_choice}")
+    weight_last = st.slider("Вес последних матчей (0 = только сезон)", 0.0, 1.0, 0.3, 0.05,
+                            key=f"weight_last_input_{sport_choice}")
+
+# ---------- Расчёт ----------
+
+def _mean(xs): return sum(xs) / len(xs) if xs else None
+
+def _mix(season, last_mean, w):
+    if season is None and last_mean is None: return None
+    if season is None: return last_mean
+    if last_mean is None or w <= 0: return season
+    return (1.0 - w) * season + w * last_mean
+
+def _component(own, opp_against, other_own):
+    """Вклад стороны в тотал: своя средняя, масштабированная склонностью соперника.
+    Если «соперники/фолят НА» не заданы (0) — используется своя средняя без обороны."""
+    if own is None or own <= 0: return None
+    if not opp_against or opp_against <= 0 or not other_own or other_own <= 0: return own
+    return own * (opp_against / other_own)
+
+calc_ok = False
+lam = var = None
+p_over = p_push = p_under = ev_over = ev_under = kelly_pct = 0.0
+rec_text = "—"
+dist_model = "Poisson"
+comp_a = comp_b = None
+a_mixed = b_mixed = None
+
+a_season_eff = float(a_season) if a_season and a_season > 0 else None
+b_season_eff = float(b_season) if b_season and b_season > 0 else None
+a_opp_eff = float(a_opp) if a_opp and a_opp > 0 else None
+b_opp_eff = float(b_opp) if b_opp and b_opp > 0 else None
+
+a_mixed = _mix(a_season_eff, _mean(a_last_parsed), weight_last)
+b_mixed = _mix(b_season_eff, _mean(b_last_parsed), weight_last)
+
+if a_mixed is None or b_mixed is None:
+    st.warning("⚠️ Нет сезонных средних или последних матчей хотя бы для одной команды — расчёт невозможен. Введите цифры вручную или нажмите «Загрузить статистику команд».")
+else:
+    comp_a = _component(a_mixed, b_opp_eff, b_mixed)
+    comp_b = _component(b_mixed, a_opp_eff, a_mixed)
+    if comp_a is None or comp_b is None:
+        st.warning("⚠️ Не удалось собрать ожидаемый тотал: проверьте введённые значения.")
+    else:
+        calc_ok = True
+        league_avg = float(st.session_state.get("league_avg") or cfg["default_league_avg"])
+        lam_raw = (comp_a + comp_b) * context_factor * ref_mult
+        lam = 0.75 * lam_raw + 0.25 * league_avg if league_avg > 0 else lam_raw
+        lam = max(round(lam, 2), 0.5)
+
+        # Дисперсия: из загруженных данных, иначе модельная λ×variance_mult
+        var_cands = []
+        for r in (st.session_state.get("a_stats"), st.session_state.get("b_stats")):
+            if r and r.get("season_var"):
+                var_cands.append((float(r["season_var"]), r.get("season_var_n") or 1))
+        for arr, v in ((a_last_parsed, a_last_var), (b_last_parsed, b_last_var)):
+            if arr and len(arr) >= 5 and v is not None:
+                var_cands.append((float(v), len(arr)))
+        if var_cands:
+            tot_n = sum(n for _, n in var_cands)
+            var = sum(v * n for v, n in var_cands) / tot_n
+            var_src = "из данных"
+        else:
+            var = lam * cfg["variance_mult"]
+            var_src = f"модельная (λ×{cfg['variance_mult']})"
+
+        p_over, p_push, p_under = calculate_probabilities(lam, line, cfg["nb_threshold"], var)
+        dist_model = "NegBin" if (var is not None and var > lam * cfg["nb_threshold"]) else "Poisson"
+
+        # Калибровка Platt (если обучена и включена)
+        cal = st.session_state.get(f"cal_params_{sport_choice}")
+        if st.session_state.get(f"apply_cal_{sport_choice}", False) and cal:
+            p_over = platt_apply(p_over, cal["a"], cal["b"], cal["n"])
+            p_under = max(0.0, 1.0 - p_over - p_push)
+
+        ev_over = ev_with_push(p_over, p_under, odds_over)
+        ev_under = ev_with_push(p_under, p_over, odds_under)
+        k_over = kelly_with_push(p_over, p_under, odds_over, p_push) * KELLY_FRACTION * 100.0
+        k_under = kelly_with_push(p_under, p_over, odds_under, p_push) * KELLY_FRACTION * 100.0
+        if ev_over >= ev_under and ev_over > 0:
+            rec_text, kelly_pct = "OVER", min(k_over, MAX_STAKE_PCT)
+        elif ev_under > ev_over and ev_under > 0:
+            rec_text, kelly_pct = "UNDER", min(k_under, MAX_STAKE_PCT)
+        else:
+            rec_text, kelly_pct = "Пропустить (нет value)", 0.0
+
+        # ---------- Вывод результатов ----------
+        st.markdown("### 📊 Результат расчёта")
+        res_c1, res_c2, res_c3, res_c4 = st.columns(4)
+        res_c1.metric("Ожидаемый тотал λ", f"{lam:.2f}")
+        res_c2.metric("P(ТБ {:.1f})".format(line), f"{p_over * 100:.1f}%")
+        res_c3.metric("P(ТМ {:.1f})".format(line), f"{p_under * 100:.1f}%")
+        res_c4.metric("Модель", dist_model)
+        st.caption(f"Дисперсия: {var:.2f} ({var_src}) · Вклад A: {comp_a:.2f} · Вклад B: {comp_b:.2f}"
+                   + (f" · Контекст: ×{context_factor}" if context_factor != 1.0 else "")
+                   + (f" · Судья: ×{ref_mult}" if ref_mult != 1.0 else ""))
+        if p_push > 0: st.caption(f"P(пуш по линии {line}): {p_push * 100:.1f}%")
+
+        ev1, ev2, ev3, ev4 = st.columns(4)
+        ev1.metric("EV ТБ", f"{ev_over * 100:+.1f}%")
+        ev2.metric("EV ТМ", f"{ev_under * 100:+.1f}%")
+        ev3.metric("Kelly (доля банка)", f"{kelly_pct:.2f}%")
+        ev4.metric("Ставка", f"{bank * kelly_pct / 100:.2f} ед.")
+        if rec_text.startswith("Пропустить"):
+            st.info("🚫 Положительного EV нет — рекомендуем пропустить этот матч.")
+        else:
+            st.success(f"✅ Рекомендация: **{rec_text}** по линии {line} "
+                       f"(кэф {odds_over if rec_text == 'OVER' else odds_under}) · "
+                       f"ставка {bank * kelly_pct / 100:.2f} ед. ({kelly_pct:.2f}% банка)")
+
+        # Распределение тотала
+        max_k = int(max(lam * 2.5, line + 6)) + 2
+        ks = list(range(max(0, int(line - 8) - 2), max_k))
+        probs = [get_pmf(k, lam, var, cfg["nb_threshold"]) for k in ks]
+        chart_df = pd.DataFrame({"k": [str(k) for k in ks], "p": probs})
+        bar = alt.Chart(chart_df).mark_bar().encode(
+            x=alt.X("k:N", title="Тотал", sort=None),
+            y=alt.Y("p:Q", title="Вероятность", axis=alt.Axis(format="%")),
+            tooltip=["k", alt.Tooltip("p:Q", format=".3%")],
+        ).properties(height=220, title="Распределение тотала")
+        vline = alt.Chart(pd.DataFrame({"x": [str(int(line))]})).mark_rule(color="red").encode(x="x:N")
+        st.altair_chart(bar + vline, use_container_width=True)
+
+# ---------- Запись ставки, закрытие, история, калибровка ----------
+
+tab_calc, tab_calib, tab_hist = st.tabs(["📝 Запись ставки", "🎯 Калибровка", "📚 История"])
+
+hist_path = history_path(sport_choice)
+hist = load_history(hist_path, sport_choice)
 
 with tab_calc:
-    go = st.button("🧮 Рассчитать", type="primary")
-    if go:
-        if a_season is None and b_season is None:
-            st.error("Нет данных для расчёта.")
-        else:
-            try:
-                safe_l_avg = max(float(st.session_state.get("league_avg") or cfg["default_league_avg"]), 1.0)
-                home_share = float(st.session_state.get(f"home_share_live_{sport_choice}") or cfg.get("home_share", 0.50))
-                away_share = 1.0 - home_share
-                base_home, base_away = safe_l_avg * home_share, safe_l_avg * away_share
-                ref_mult = 1.0
-                if cfg["referee"] and use_ref and referee.strip() and ref_avg and ref_avg > 0:
-                    ref_mult = 1.0 + 0.6 * (ref_avg - safe_l_avg) / safe_l_avg * (15.0 / 25.0)
-                # Шринк средних: данных нет (avg=None) -> база; значение есть, n неизвестен (CSV/ручной) -> как есть;
-                # значение с известным n (ESPN/FBref) -> шринк к базе лиги (k=8)
-                def _shrunk(avg, n, base, k=8.0):
-                    if avg is None: return base
-                    if not n or n <= 0: return avg
-                    return (n * avg + k * base) / (n + k)
-                n_a_venue = int(st.session_state.get(f"a_n_venue_{sport_choice}", 0) or 0)
-                n_b_venue = int(st.session_state.get(f"b_n_venue_{sport_choice}", 0) or 0)
-                a_season_s = _shrunk(a_season, n_a_venue, base_home)
-                b_season_s = _shrunk(b_season, n_b_venue, base_away)
-                a_opp_s = _shrunk(a_opp, n_a_venue, base_away) if a_opp > 0 else a_opp
-                b_opp_s = _shrunk(b_opp, n_b_venue, base_home) if b_opp > 0 else b_opp
-                wl = w_last if (a_last is not None or b_last is not None) else 0.0
-                if a_last is not None and a_season_s is not None: a_mixed = a_season_s * (1 - wl) + a_last * wl
-                else: a_mixed = a_season_s if a_season_s is not None else a_last
-                if b_last is not None and b_season_s is not None: b_mixed = b_season_s * (1 - wl) + b_last * wl
-                else: b_mixed = b_season_s if b_season_s is not None else b_last
-                if a_mixed is None or b_mixed is None:
-                    st.error("Не хватает данных: нужны сезонные средние обеих команд.")
-                    st.stop()
-                att_a = a_mixed / base_home if base_home > 0 else 1.0
-                att_b = b_mixed / base_away if base_away > 0 else 1.0
-                if a_opp_s > 0 and b_opp_s > 0:
-                    # Базы корректны: b_opp — «что соперники-ХОЗЯЕВА берут у B» -> их база base_home;
-                    # a_opp — «что гости берут у A» -> их база base_away. Менять местами нельзя.
-                    def_b = min(3.0, max(0.25, b_opp_s / base_home))
-                    def_a = min(3.0, max(0.25, a_opp_s / base_away))
-                    exp_a = (att_a * def_b) * base_home
-                    exp_b = (att_b * def_a) * base_away
-                    opp_note = f"✅ Нормированная модель: атака × оборона (home_share={home_share:.2f})."
-                elif a_opp_s > 0 or b_opp_s > 0:
-                    exp_a = (att_a * min(3.0, max(0.25, b_opp_s / base_home))) * base_home if b_opp_s > 0 else a_mixed
-                    exp_b = (att_b * min(3.0, max(0.25, a_opp_s / base_away))) * base_away if a_opp_s > 0 else b_mixed
-                    opp_note = cfg["label_opp_note_one"]
-                else:
-                    exp_a = att_a * base_home
-                    exp_b = att_b * base_away
-                    opp_note = cfg["label_opp_note_none"]
-                base_lam = exp_a + exp_b
-                lam = base_lam * (1.0 - shrink_k) + safe_l_avg * shrink_k
-                lam = max(0.1, lam * context_mult * ref_mult)
-                # Дисперсия: приоритет — реальные тоталы матчей (venue), затем дисперсии сторон
-                a_tots = st.session_state.get(f"a_totals_{sport_choice}", []) or []
-                b_tots = st.session_state.get(f"b_totals_{sport_choice}", []) or []
-                var_a = st.session_state.get(f"a_season_var_{sport_choice}")
-                if var_a is None: var_a = a_last_var
-                var_b = st.session_state.get(f"b_season_var_{sport_choice}")
-                if var_b is None: var_b = b_last_var
-                n_var_a = st.session_state.get(f"a_var_n_{sport_choice}") or (a_last_n if a_last_var is not None else None)
-                n_var_b = st.session_state.get(f"b_var_n_{sport_choice}") or (b_last_n if b_last_var is not None else None)
-                if len(a_tots) >= 2 and len(b_tots) >= 2:
-                    var_totals = _var(a_tots + b_tots)
-                    auto_var = var_totals if var_totals is not None else ((a_mixed + b_mixed) * cfg["variance_mult"])
-                    var_source = f"тоталы матчей (n={len(a_tots) + len(b_tots)})"
-                    var_n_total = len(a_tots) + len(b_tots)
-                else:
-                    vm = cfg["variance_mult"]
-                    auto_var = ((var_a if var_a is not None else a_mixed * vm) + (var_b if var_b is not None else b_mixed * vm))
-                    var_source = "дисперсии сторон (сезон / последние матчи)"
-                    var_n_total = int(n_var_a or 0) + int(n_var_b or 0)
-                # Шринк дисперсии к лямбде: при пуассоновских счётчиках честная базовая дисперсия = λ
-                k_var = 10.0
-                auto_var = max(0.1, (max(var_n_total, 1) * auto_var + k_var * lam) / (max(var_n_total, 1) + k_var))
-                nb_thr = cfg["nb_threshold"]
-                use_nb = auto_var > lam * (1.0 + 2.0 / math.sqrt(max(var_n_total, 4)))
-                dist_name = "NegBin" if use_nb else "Poisson"
-                # Эффективный n для неопределённости λ: не-venue последние матчи весят 0.5
-                def _eff_n(n_venue, n_last, is_venue):
-                    n_last = int(n_last or 0)
-                    eff = int(n_venue or 0) + (n_last if is_venue else int(round(n_last * 0.5)))
-                    return eff if eff > 0 else 19
-                n_eff_a = _eff_n(n_a_venue, a_last_n, (a_stats or {}).get("last10_is_venue"))
-                n_eff_b = _eff_n(n_b_venue, b_last_n, (b_stats or {}).get("last10_is_venue"))
-                se_lam = math.sqrt(auto_var / max(n_eff_a + n_eff_b, 8))
-                ci_o = ci_u = None
-                if se_lam < 0.02 * lam:
-                    p_o, p_p, p_u = calculate_probabilities(lam, line, nb_thr, auto_var if use_nb else None)
-                else:
-                    shape = (lam / se_lam) ** 2; scale = (se_lam ** 2) / lam
-                    rng = random.Random(20261)  # фиксированный сид: p стабильны между пересчётами
-                    draws = [max(0.1, rng.gammavariate(shape, scale)) for _ in range(240)]
-                    ps_o, ps_p, ps_u = [], [], []
-                    for ld in draws:
-                        _po, _pp, _pu = calculate_probabilities(ld, line, nb_thr, auto_var if use_nb else None)
-                        ps_o.append(_po); ps_p.append(_pp); ps_u.append(_pu)
-                    p_o, p_p, p_u = sum(ps_o) / 240, sum(ps_p) / 240, sum(ps_u) / 240
-                    def _q(lst, q):
-                        srt = sorted(lst)
-                        return srt[min(len(srt) - 1, int(q * len(srt)))]
-                    ci_o, ci_u = (_q(ps_o, 0.05), _q(ps_o, 0.95)), (_q(ps_u, 0.05), _q(ps_u, 0.95))
-                platt_note = ""
-                if use_platt:
-                    try:
-                        _hist_cal = load_history(history_path(sport_choice), sport_choice)
-                        _settled_cal = _hist_cal[_hist_cal["result"].isin(("WIN", "LOSS"))]
-                        def _platt_side(rec_word):
-                            _sub = _settled_cal[_settled_cal["recommendation"].astype(str).str.contains(rec_word, na=False)]
-                            _n = int(len(_sub))
-                            if _n < 100: return None, _n
-                            _col = "p_over" if rec_word == "OVER" else "p_under"
-                            _pr = pd.to_numeric(_sub[_col], errors="coerce").dropna().clip(0.001, 0.999)
-                            _y = _sub.loc[_pr.index]["result"].eq("WIN").astype(float).tolist()
-                            return fit_platt(_pr.tolist(), _y), _n
-                        _fit_o, _n_o = _platt_side("OVER")
-                        _fit_u, _n_u = _platt_side("UNDER")
-                        if _fit_o is not None:
-                            p_o = platt_apply(p_o, *_fit_o, _n_o)
-                            platt_note += f" | Platt OVER: a={_fit_o[0]:+.2f}, b={_fit_o[1]:+.2f} (N={_n_o})"
-                        if _fit_u is not None:
-                            p_u = platt_apply(p_u, *_fit_u, _n_u)
-                            platt_note += f" | Platt UNDER: a={_fit_u[0]:+.2f}, b={_fit_u[1]:+.2f} (N={_n_u})"
-                        # Ренормализация после Platt: p_over + p_push + p_under = 1
-                        _s = p_o + p_u
-                        if _s > 0:
-                            _k = (1.0 - p_p) / _s
-                            p_o, p_u = max(0.0, p_o * _k), max(0.0, p_u * _k)
-                    except Exception as _pe:
-                        platt_note = f" | Platt: ошибка({_pe})"
-                ev_o, ev_u = ev_with_push(p_o, p_u, odds_o), ev_with_push(p_u, p_o, odds_u)
-                k_o, k_u = kelly_with_push(p_o, p_u, odds_o, p_p), kelly_with_push(p_u, p_o, odds_u, p_p)
-                if ev_o > 0 and ev_o > ev_u: rec, k_pct = f"OVER {line}", min(MAX_STAKE_PCT, k_o * KELLY_FRACTION * 100)
-                elif ev_u > 0 and ev_u > ev_o: rec, k_pct = f"UNDER {line}", min(MAX_STAKE_PCT, k_u * KELLY_FRACTION * 100)
-                else: rec, k_pct = "SKIP", 0.0
-                stake = bank * k_pct / 100 if bank > 0 else 0.0
-
-                m_ea, m_eb, m_l, m_v = st.columns(4)
-                m_ea.metric("λ A (дом)", f"{exp_a:.2f}")
-                m_eb.metric("λ B (гости)", f"{exp_b:.2f}")
-                m_l.metric("Тотал λ", f"{lam:.2f}", f"лига: {safe_l_avg:.2f}")
-                m_v.metric("Дисперсия", f"{auto_var:.2f}", f"{var_source}, {dist_name}")
-                st.caption(f"{opp_note} | Судья: ×{ref_mult:.2f} | Контекст: ×{context_mult:.2f}{platt_note}")
-                mo, mp, mu = st.columns(3)
-                mo.metric("P(OVER)", f"{p_o * 100:.1f}%", (f"90% CI: {ci_o[0] * 100:.1f}–{ci_o[1] * 100:.1f}%" if ci_o else None))
-                mp.metric("P(push)", f"{p_p * 100:.1f}%")
-                mu.metric("P(UNDER)", f"{p_u * 100:.1f}%", (f"90% CI: {ci_u[0] * 100:.1f}–{ci_u[1] * 100:.1f}%" if ci_u else None))
-                mo2, mu2, mr, ms = st.columns(4)
-                mo2.metric("EV OVER", f"{ev_o * 100:+.2f}%", f"Kelly {k_o * 100:.2f}%")
-                mu2.metric("EV UNDER", f"{ev_u * 100:+.2f}%", f"Kelly {k_u * 100:.2f}%")
-                mr.metric("Рекомендация", rec, f"фракция Kelly {KELLY_FRACTION:g}, лимит {MAX_STAKE_PCT:g}%")
-                ms.metric("Сумма ставки", f"{stake:,.0f}", f"{k_pct:.2f}% банка")
-                with st.expander("Распределение счёта (PMF)"):
-                    k_lo, k_hi = max(0, int(lam) - 8), int(lam) + 9
-                    rows = [{"счёт": k, "вероятность": get_pmf(k, lam, auto_var if use_nb else None, nb_thr)} for k in range(k_lo, k_hi)]
-                    chart = alt.Chart(pd.DataFrame(rows)).mark_bar().encode(x="счёт:O", y=alt.Y("вероятность:Q", title="P"), tooltip=["счёт", "вероятность"])
-                    st.altair_chart(chart, use_container_width=True)
-                    ln = float(line)
-                    if not ln.is_integer():
-                        st.caption(f"Линия {line}: UNDER ≤ {int(math.floor(ln))}, OVER ≥ {int(math.floor(ln)) + 1}. Push невозможен.")
-                # Багфикс №1: запись не внутри if go, а через pending_rec — работает и после перезапуска скрипта
-                st.session_state["pending_rec"] = {
-                    "sport": sport_choice, "datetime": datetime.now().isoformat(timespec="seconds"),
-                    "league_slug": league_slug,
-                    "home_id": (st.session_state["teams"].get(team_a) or "") if st.session_state.get("teams") else "",
-                    "away_id": (st.session_state["teams"].get(team_b) or "") if st.session_state.get("teams") else "",
-                    "match": f"{team_a or 'A'} — {team_b or 'B'}", "referee": referee, "match_context": ctx,
-                    "line": float(line), "odds_over": float(odds_o), "odds_under": float(odds_u),
-                    "a_home_season": a_season, "b_away_season": b_season, "a_last": a_last, "b_last": b_last,
-                    "weight_last": w_last, "a_mixed": float(a_mixed), "b_mixed": float(b_mixed), "lam": float(lam),
-                    "variance": float(auto_var), "dist_model": dist_name, "p_over": float(p_o), "p_push": float(p_p), "p_under": float(p_u),
-                    "ev_over": float(ev_o), "ev_under": float(ev_u), "recommendation": rec, "kelly_pct": float(k_pct), "stake": float(stake),
-                    cfg["actual_col"]: None, "result": None, "profit": None}
-            except Exception as e:
-                st.error(f"Ошибка расчёта: {e}")
-    # Кнопка записи — снаружи блока if go: перезапуск скрипта её больше не убивает
-    pending = st.session_state.get("pending_rec")
-    if pending:
-        with st.expander("✍️ Записать ставку в историю"):
-            st.caption(f"К записи: {pending.get('recommendation')} — P(OVER) {pending.get('p_over', 0) * 100:.1f}%, "
-                       f"P(UNDER) {pending.get('p_under', 0) * 100:.1f}%, Kelly {pending.get('kelly_pct', 0):.2f}% банка, "
-                       f"ставка {pending.get('stake', 0):,.0f}.")
-            if st.button("Записать"):
-                append_history(history_path(sport_choice), pending)
-                st.session_state["pending_rec"] = None
+    if calc_ok and not rec_text.startswith("Пропустить"):
+        c_r1, c_r2 = st.columns([2, 1])
+        with c_r1:
+            stake_input = st.number_input("Сумма ставки (ед.)", min_value=0.0, step=0.5,
+                                          value=round(bank * kelly_pct / 100, 2),
+                                          key=f"stake_input_{sport_choice}")
+        with c_r2:
+            if st.button("💾 Записать ставку в историю", type="primary"):
+                rec = {"sport": sport_choice,
+                       "datetime": datetime.now().isoformat(timespec="seconds"),
+                       "league_slug": league_slug,
+                       "home_id": st.session_state["teams"].get(team_a, team_a) if st.session_state.get("teams") else team_a,
+                       "away_id": st.session_state["teams"].get(team_b, team_b) if st.session_state.get("teams") else team_b,
+                       "match": f"{team_a} vs {team_b}", "referee": referee_name,
+                       "match_context": context_label if cfg["match_context"] else "",
+                       "line": line, "odds_over": odds_over, "odds_under": odds_under,
+                       "a_home_season": a_season, "b_away_season": b_season,
+                       "a_last": a_last_str.strip(), "b_last": b_last_str.strip(),
+                       "weight_last": weight_last,
+                       "a_mixed": round(a_mixed, 2), "b_mixed": round(b_mixed, 2),
+                       "lam": lam, "variance": round(var, 2) if var else None,
+                       "dist_model": dist_model, "p_over": round(p_over, 4),
+                       "p_push": round(p_push, 4), "p_under": round(p_under, 4),
+                       "ev_over": round(ev_over, 4), "ev_under": round(ev_under, 4),
+                       "recommendation": rec_text, "kelly_pct": round(kelly_pct, 2),
+                       "stake": stake_input,
+                       cfg["actual_col"]: None, "result": "", "profit": None}
+                append_history(hist_path, rec)
                 set_flash("success", "Ставка записана в историю.")
-
-with tab_cal:
-    st.subheader("Калибровка по истории ставок")
-    hist = load_history(history_path(sport_choice), sport_choice)
-    settled = hist[hist["result"].isin(("WIN", "LOSS", "PUSH"))] if not hist.empty else hist
-    if settled.empty:
-        st.caption("Нет закрытых ставок. Записывайте ставки во вкладке расчёта — калибровка появится автоматически.")
+                st.rerun()
     else:
-        act = cfg["actual_col"]
-        def _outcome(row):
-            if pd.isna(row[act]): return None
-            ln, a = float(row["line"]), float(row[act])
-            if ln == int(ln) and a == ln: return "PUSH"
-            side = "OVER" if "OVER" in str(row["recommendation"]) else ("UNDER" if "UNDER" in str(row["recommendation"]) else None)
-            if side is None: return None
-            hit = (a > ln) if side == "OVER" else (a < ln)
-            return "WIN" if hit else "LOSS"
-        settled = settled.copy()
-        settled["outcome_calc"] = settled.apply(_outcome, axis=1)
-        done = settled[settled["outcome_calc"].isin(("WIN", "LOSS"))]
-        if done.empty:
-            st.caption("Закрытых ставок с результатом пока нет.")
-        else:
-            def _brier(sub, pcol):
-                if sub.empty: return None, 0
-                p = pd.to_numeric(sub[pcol], errors="coerce")
-                m = p.notna() & sub["outcome_calc"].isin(("WIN", "LOSS"))
-                if m.sum() == 0: return None, 0
-                y = (sub.loc[m, "outcome_calc"] == "WIN").astype(float)
-                pr = p[m].clip(0.001, 0.999)
-                if pcol == "p_under": pr = 1.0 - pr; y = 1.0 - y
-                return float(((pr - y) ** 2).mean()), int(m.sum())
-            b_o, n_o = _brier(done, "p_over")
-            b_u, n_u = _brier(done, "p_under")
-            k1, k2 = st.columns(2)
-            k1.metric("Brier OVER", f"{b_o:.4f}" if b_o is not None else "—", f"N={n_o}")
-            k2.metric("Brier UNDER", f"{b_u:.4f}" if b_u is not None else "—", f"N={n_u}")
-            for side, pcol, nside in (("OVER", "p_over", n_o), ("UNDER", "p_under", n_u)):
-                if nside >= 50:
-                    sub = done[done["recommendation"].astype(str).str.contains(side, na=False)]
-                    pr = pd.to_numeric(sub[pcol], errors="coerce").dropna().clip(0.001, 0.999)
-                    y = sub.loc[pr.index]["outcome_calc"].eq("WIN").astype(float).tolist()
-                    a_f, b_f = fit_platt(pr.tolist(), y)
-                    st.caption(f"Platt {side}: a={a_f:+.3f}, b={b_f:+.3f} (N={nside}; автоматическое применение — при N≥100 и включённом чекбоксе в расчёте)")
-            with st.expander(f"Последние записи ({len(settled)})"):
-                st.dataframe(settled[["datetime", "match", "recommendation", "line", "p_over", "p_under", "kelly_pct", "stake", act, "result", "profit"]].tail(30), use_container_width=True)
-            if n_o + n_u < 50:
-                st.caption("Мало данных для выводов о калибровке: накапливайте закрытые ставки (цель — 100+ на сторону).")
+        st.caption("Расчёт с положительным EV недоступен — запись ставки скрыта.")
 
-with st.expander("✅ Результаты ставок (закрытие)", expanded=False):
-    hist = load_history(history_path(sport_choice), sport_choice)
-    act = cfg["actual_col"]
-    unsettled = hist[hist[act].isna()] if not hist.empty else hist
-    if unsettled.empty:
-        st.caption("Незакрытых ставок нет.")
+with tab_calib:
+    st.caption("Калибровка Platt по вашей истории: сравнивает прогноз P(ТБ) с фактическими исходами.")
+    h_cal = hist[(hist["p_over"].notna()) & (hist["result"].isin(("WIN", "LOSS")))].copy()
+    if len(h_cal) < 20:
+        st.info(f"Для калибровки нужно ≥ 20 закрытых ставок. Сейчас: {len(h_cal)}.")
     else:
-        st.dataframe(unsettled[["datetime", "match", "recommendation", "line", "lam", "p_over", "p_under", "kelly_pct", "stake"]], use_container_width=True)
-        if st.button("🔎 Проверить результаты онлайн"):
-            def _find_actual(row):
-                hid = str(row.get("home_id") or "").strip()
-                aid = str(row.get("away_id") or "").strip()
-                if hid.endswith(".0"): hid = hid[:-2]
-                if aid.endswith(".0"): aid = aid[:-2]
-                if not row.get("league_slug") or not hid: return None
-                dr = row["datetime"].strftime("%Y%m%d")
+        y = (h_cal["result"] == "WIN").astype(int).tolist()
+        p = h_cal["p_over"].tolist()
+        if st.button("🎓 Обучить калибровку на истории"):
+            a_c, b_c = fit_platt(p, y)
+            st.session_state[f"cal_params_{sport_choice}"] = {"a": a_c, "b": b_c, "n": len(y)}
+            set_flash("success", f"Калибровка обучена на {len(y)} ставках (a={a_c:.3f}, b={b_c:.3f}).")
+        cal_now = st.session_state.get(f"cal_params_{sport_choice}")
+        if cal_now:
+            st.caption(f"Параметры: a={cal_now['a']:.3f}, b={cal_now['b']:.3f}, n={cal_now['n']}")
+            st.toggle("Применять калибровку к текущему расчёту", key=f"apply_cal_{sport_choice}")
+            # качество: Brier до/после
+            p_cal = [platt_apply(x, cal_now["a"], cal_now["b"], cal_now["n"]) for x in p]
+            brier_raw = sum((pi - yi) ** 2 for pi, yi in zip(p, y)) / len(y)
+            brier_cal = sum((pi - yi) ** 2 for pi, yi in zip(p_cal, y)) / len(y)
+            st.caption(f"Brier до: {brier_raw:.4f} · после: {brier_cal:.4f}"
+                       + (" · улучшение ✅" if brier_cal < brier_raw else " · ухудшение — калибровку лучше выключить"))
+
+with tab_hist:
+    if hist.empty:
+        st.caption("История пуста. Записывайте ставки — со временем появится статистика и калибровка.")
+    else:
+        show_cols = [c for c in ("datetime", "match", "line", "recommendation", "odds_over", "odds_under",
+                                 "lam", "p_over", "stake", cfg["actual_col"], "result", "profit") if c in hist.columns]
+        st.dataframe(hist[show_cols].tail(30), use_container_width=True)
+        closed = hist[hist["result"].isin(("WIN", "LOSS", "PUSH"))]
+        if not closed.empty:
+            wins = (closed["result"] == "WIN").sum()
+            losses = (closed["result"] == "LOSS").sum()
+            profit = closed["profit"].fillna(0).sum()
+            turnover = closed["stake"].fillna(0).sum()
+            roi = profit / turnover * 100 if turnover > 0 else 0.0
+            m_h1, m_h2, m_h3, m_h4 = st.columns(4)
+            m_h1.metric("Закрыто ставок", len(closed))
+            m_h2.metric("Win rate", f"{wins / max(wins + losses, 1) * 100:.1f}%")
+            m_h3.metric("Профит", f"{profit:+.2f} ед.")
+            m_h4.metric("ROI", f"{roi:+.1f}%")
+
+    # Онлайн-проверка и ручное закрытие
+    st.markdown("#### Закрытие ставок")
+    pending = hist[hist["result"].isna() | (hist["result"] == "")]
+    if pending.empty:
+        st.caption("Открытых ставок нет.")
+    else:
+        idx_list = pending.index.tolist()
+        labels = [f"#{i} {pending.loc[i, 'match']} · линия {pending.loc[i, 'line']} · {pending.loc[i, 'recommendation']}" for i in idx_list]
+        sel = st.selectbox("Открытая ставка", labels, key=f"pending_sel_{sport_choice}")
+        sel_idx = idx_list[labels.index(sel)] if sel in labels else idx_list[0]
+        cc1, cc2 = st.columns([1, 1])
+        with cc1:
+            actual_val = st.number_input(cfg["actual_col_label"], min_value=0.0, max_value=200.0, step=1.0,
+                                         key=f"actual_input_{sport_choice}")
+        with cc2:
+            if st.button("✅ Зафиксировать результат"):
+                _settle_row(hist, sel_idx, actual_val)
+                # перезапись CSV с обновлённой строкой
                 try:
-                    r = requests.get(f"{ESPN_BASE_URL}/{row['league_slug']}/scoreboard", params={"dates": dr, "limit": 300}, headers=HEADERS, timeout=12)
-                    if r.status_code != 200: return None
-                    for ev in r.json().get("events", ()):
-                        comps = ev.get("competitions", ())
-                        if not comps or not comps[0].get("status", {}).get("type", {}).get("completed"): continue
-                        tids = {str(c.get("team", {}).get("id")) for c in comps[0].get("competitors", ())}
-                        if hid in tids and aid in tids:
-                            sr = requests.get(f"{ESPN_BASE_URL}/{row['league_slug']}/summary", params={"event": ev["id"]}, headers=HEADERS, timeout=12)
-                            if sr.status_code != 200: return None
-                            data = _extract_stat_from_boxscore(sr.json(), cfg["stat_keys"])
-                            if len(data) == 2: return sum(v["value"] for v in data.values())
-                except Exception: return None
-                return None
-            with st.spinner("Проверяю…"):
-                found = {int(idx): val for idx, val in ((i, _find_actual(row)) for i, row in unsettled.iterrows()) if val is not None}
-            if not found:
-                set_flash("info", "Онлайн-результаты не найдены (матчи ещё не сыграны или нет id команд). Введите результат вручную.")
-            else:
-                for i, val in found.items():
-                    hist.loc[i, act] = val
-                    _settle_row(hist, i, val)
-                # Багфикс №2 + автозакрытие: факт, исход и profit пишутся в CSV в один клик
-                try:
-                    hist.reindex(columns=list(HISTORY_FIELDNAMES)).to_csv(history_path(sport_choice), index=False, encoding="utf-8-sig")
-                    closed = sum(1 for i in found if str(hist.loc[i, "result"]) not in ("<NA>", "nan", "None"))
-                    set_flash("success", f"Найдено результатов: {len(found)} — закрыто автоматически: {closed}. Ставки учтены в калибровке.")
+                    hist.to_csv(hist_path, index=False, encoding="utf-8")
+                    set_flash("success", f"Ставка #{sel_idx} закрыта.")
+                    st.rerun()
                 except Exception as e:
-                    set_flash("error", f"Не удалось сохранить результаты в CSV: {e}")
-        new_results = {}
-        for i, row in unsettled.iterrows():
-            val = st.number_input(f"{row['match']} ({row['datetime']}), линия {row['line']}", min_value=0.0, step=1.0, value=float(row[act]) if pd.notna(row[act]) else 0.0, key=f"act_{i}")
-            new_results[i] = val
-        if st.button("💾 Зафиксировать результаты") and new_results:
-            for i, val in new_results.items():
-                hist.loc[i, act] = val
-                _settle_row(hist, i, val)
-            hist.reindex(columns=list(HISTORY_FIELDNAMES)).to_csv(history_path(sport_choice), index=False, encoding="utf-8-sig")
-            set_flash("success", "Результаты зафиксированы.")
+                    set_flash("error", f"Не удалось сохранить историю: {e}")
