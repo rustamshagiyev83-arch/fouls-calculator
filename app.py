@@ -731,6 +731,8 @@ AS_KEY = f"a_season_input_{sport_choice}"
 AO_KEY = f"a_opp_input_{sport_choice}"
 BS_KEY = f"b_season_input_{sport_choice}"
 BO_KEY = f"b_opp_input_{sport_choice}"
+AL_KEY = f"a_last_input_{sport_choice}"
+BL_KEY = f"b_last_input_{sport_choice}"
 
 _pending_map = [
     (f"pending_league_avg_{sport_choice}", avg_key),
@@ -738,6 +740,8 @@ _pending_map = [
     (f"pending_a_opp_{sport_choice}", AO_KEY),
     (f"pending_b_season_{sport_choice}", BS_KEY),
     (f"pending_b_opp_{sport_choice}", BO_KEY),
+    (f"pending_a_last_{sport_choice}", AL_KEY),
+    (f"pending_b_last_{sport_choice}", BL_KEY),
 ]
 for pk, sk in _pending_map:
     if pk in st.session_state:
@@ -754,6 +758,10 @@ if BS_KEY not in st.session_state:
     st.session_state[BS_KEY] = float(cfg["default_team_avg"])
 if BO_KEY not in st.session_state:
     st.session_state[BO_KEY] = 0.0
+if AL_KEY not in st.session_state:
+    st.session_state[AL_KEY] = ""
+if BL_KEY not in st.session_state:
+    st.session_state[BL_KEY] = ""
 
 # ---------- Сайдбар ----------
 
@@ -779,11 +787,11 @@ with st.sidebar:
         st.session_state["b_stats"] = None
         st.session_state["league_avg"] = None
         st.session_state[f"home_share_live_{sport_choice}"] = None
-        if avg_key in st.session_state:
-            del st.session_state[avg_key]
         for pk, sk in _pending_map:
             if pk in st.session_state:
                 del st.session_state[pk]
+        if avg_key in st.session_state:
+            del st.session_state[avg_key]
         st.rerun()
 
     if source in ("ESPN (онлайн)", "FBref (онлайн)"):
@@ -892,6 +900,9 @@ with main_c1:
             stat_keys = cfg["stat_keys"]
             teams_map = dict(st.session_state.get("teams") or {})
 
+            def _fmt_last(vals):
+                return " ".join(str(int(x)) if float(x).is_integer() else str(x) for x in vals)
+
             def _load_one(team, is_home):
                 if source == "ESPN (онлайн)":
                     tid = teams_map.get(team)
@@ -900,8 +911,8 @@ with main_c1:
                     return fetch_team_stats_espn(league_slug, tid, is_home, stat_keys)
                 return fetch_team_stats_fbref(league_slug, team, is_home, sport_choice)
 
-            # БЕЗ ThreadPoolExecutor: st.cache_data требует контекст сессии,
-            # из фонового потока он недоступен (NoSessionContext)
+            # Последовательно, в основном потоке: st.cache_data требует
+            # контекст сессии Streamlit, из фонового потока недоступен (NoSessionContext)
             with st.spinner("Скачиваю статистику…"):
                 r_a = _load_one(team_a, True) if team_a else None
                 r_b = _load_one(team_b, False) if team_b else None
@@ -918,9 +929,13 @@ with main_c1:
             if r_a and not r_a.get("error"):
                 st.session_state[f"pending_a_season_{sport_choice}"] = float(r_a.get("season_avg") or 0.0)
                 st.session_state[f"pending_a_opp_{sport_choice}"] = float(r_a.get("opp_avg") or 0.0)
+                if r_a.get("last10_use"):
+                    st.session_state[f"pending_a_last_{sport_choice}"] = _fmt_last(r_a["last10_use"])
             if r_b and not r_b.get("error"):
                 st.session_state[f"pending_b_season_{sport_choice}"] = float(r_b.get("season_avg") or 0.0)
                 st.session_state[f"pending_b_opp_{sport_choice}"] = float(r_b.get("opp_avg") or 0.0)
+                if r_b.get("last10_use"):
+                    st.session_state[f"pending_b_last_{sport_choice}"] = _fmt_last(r_b["last10_use"])
             st.rerun()
 
     for name, r in ((team_a or "A", s_a), (team_b or "B", s_b)):
@@ -956,9 +971,9 @@ with main_c1:
 
     l1, l2 = st.columns(2)
     with l1:
-        a_last_str = st.text_input(cfg["label_last_a"], key=f"a_last_input_{sport_choice}")
+        a_last_str = st.text_input(cfg["label_last_a"], key=AL_KEY)
     with l2:
-        b_last_str = st.text_input(cfg["label_last_b"], key=f"b_last_input_{sport_choice}")
+        b_last_str = st.text_input(cfg["label_last_b"], key=BL_KEY)
 
     a_last_parsed, a_last_var, a_last_n = None, None, 0
     b_last_parsed, b_last_var, b_last_n = None, None, 0
@@ -1023,6 +1038,7 @@ rec_text = "—"
 dist_model = "Poisson"
 comp_a = comp_b = None
 a_mixed = b_mixed = None
+var_src = ""
 
 a_season_eff = float(a_season) if a_season and a_season > 0 else None
 b_season_eff = float(b_season) if b_season and b_season > 0 else None
