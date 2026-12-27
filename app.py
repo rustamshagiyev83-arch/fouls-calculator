@@ -69,7 +69,7 @@ SPORT_CONFIG = {
         "title": "🚩 Калькулятор тотала угловых (Сезон 2026/2027)",
         "history_file": "bets_history_corners.csv",
         "stat_keys": ("wonCorners", "cornerKicks", "corners", "cornersWon", "teamCorners", "totalCorners"),
-        "nb_threshold": 1.05, "default_line": 9.5, "default_league_avg": 10.0, "default_team_avg": 5.0, "variance_mult": 1.5,
+        "nb_threshold": 1.05, "default_line": 9.5, "default_league_avg": 10.0, "default_team_avg": 5.0, "variance_mult": 1.3,
         "home_share": 0.56,
         "csv_required": {"team", "home_corners", "away_corners"}, "csv_league_col": "league",
         "csv_sample": "team,league,home_corners,away_corners,home_conceded,away_conceded,last_5\nTeam A,eng.1,6.2,4.8,4.1,5.3,7 5 6 8 4\nTeam B,eng.1,5.4,4.2,4.7,5.9,4 6 5 3 5",
@@ -883,7 +883,9 @@ with tab_hist:
                         row_dict["profit"] = prof
                     except: pass
                 else:
-                    row_dict["profit"] = round(st_val * (float(pd.to_numeric(row_dict.get("odds_over" if "OVER" in str(row_dict.get("recommendation", "")).upper() else "odds_under"), errors="coerce") or 1.0) - 1.0), 2) if res == "WIN" else (round(-st_val, 2) if res == "LOSS" else 0.0)
+                    is_over = "OVER" in str(row_dict.get("recommendation", "")).upper()
+                    odds = float(pd.to_numeric(row_dict.get("odds_over" if is_over else "odds_under"), errors="coerce") or 1.0)
+                    row_dict["profit"] = round(st_val * (odds - 1.0), 2) if res == "WIN" else (round(-st_val, 2) if res == "LOSS" else 0.0)
                 valid_rows.append(row_dict)
             combined = pd.concat(
                 [df_hist_all[df_hist_all["sport"] != sport_choice],
