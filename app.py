@@ -32,10 +32,13 @@ MAX_WORKERS_MONTHS = 6
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
 ESPN_BASE_URL = "".join(("https:", "//", "site.api.", "espn", ".com/apis/site/v2/sports/soccer"))
+ESPN_CORE_URL = "https://sports.core.api.espn.com/v2/sports/soccer"
 
-LEAGUES_MAP = {
+# --- Базовый словарь (человекочитаемые названия для топ-лиг) ---
+BASE_LEAGUES_MAP = {
     "🇬🇧 Англия — Премьер-лига (EPL)": "eng.1", "🇬🇧 Англия — Чемпионшип": "eng.2",
     "🇬🇧 Англия — Лига 1": "eng.3", "🇬🇧 Англия — Лига 2": "eng.4",
+    "🇬🇧 Англия — Национальная лига": "eng.5",
     "🇪🇸 Испания — Ла Лига": "esp.1", "🇪🇸 Испания — Сегунда": "esp.2",
     "🇮🇹 Италия — Серия А": "ita.1", "🇮🇹 Италия — Серия Б": "ita.2",
     "🇩🇪 Германия — Бундеслига": "ger.1", "🇩🇪 Германия — 2. Бундеслига": "ger.2", "🇩🇪 Германия — 3. Лига": "ger.3",
@@ -51,16 +54,39 @@ LEAGUES_MAP = {
     "🇦🇺 Австралия — А-Лига": "aus.1", "🇪🇺 Лига чемпионов УЕФА": "uefa.champions",
     "🇪🇺 Лига Европы УЕФА": "uefa.europa", "🇪🇺 Лига конференций УЕФА": "uefa.europa.conf",
     "🇺🇸 США — МЛС": "usa.1", "🇲🇽 Мексика — Лига МХ": "mex.1",
-    "🇧🇷 Бразилия — Серия А": "bra.1", "🇦🇷 Аргентина — Примера": "arg.1"
+    "🇧🇷 Бразилия — Серия А": "bra.1", "🇦🇷 Аргентина — Примера": "arg.1",
+    "🇨🇴 Колумбия — Примера A": "col.1",
+    "🇨🇱 Чили — Примера": "chi.1",
+    "🏆 Кубок Либертадорес (КОНМЕБОЛ)": "conmebol.libertadores",
+    "🏆 Южноамериканский кубок (КОНМЕБОЛ)": "conmebol.sudamericana",
+    "🇷🇴 Румыния — Лига 1": "rou.1",
+    "🇮🇱 Израиль — Премьер-лига": "isr.1",
+    "🇨🇳 Китай — Суперлига": "chn.1",
+    "🏆 Элитная Лига чемпионов АФК": "afc.champions",
+    "🏆 Кубок лиг КОНКАКАФ": "concacaf.leagues.cup",
 }
-CALENDAR_LEAGUES = {"usa.1", "bra.1", "arg.1", "jpn.1", "nor.1", "swe.1"}
+
+CALENDAR_LEAGUES = {
+    "usa.1", "bra.1", "arg.1", "jpn.1", "nor.1", "swe.1",
+    "col.1", "chi.1", "conmebol.libertadores", "conmebol.sudamericana",
+    "chn.1", "afc.champions", "concacaf.leagues.cup",
+}
+
 _FB_BASE = "https://fbref.com"
 _FB_PATHS = {
-    "eng.1": "9/Premier-League-Stats", "eng.2": "10/Championship-Stats", "eng.3": "15/League-One-Stats", "eng.4": "16/League-Two-Stats",
-    "esp.1": "12/La-Liga-Stats", "esp.2": "17/Segunda-Division-Stats", "ita.1": "11/Serie-A-Stats", "ita.2": "18/Serie-B-Stats",
-    "ger.1": "20/Bundesliga-Stats", "ger.2": "33/2-Bundesliga-Stats", "ger.3": "59/3-Liga-Stats", "fra.1": "13/Ligue-1-Stats", "fra.2": "60/Ligue-2-Stats",
-    "ned.1": "23/Eredivisie-Stats", "por.1": "32/Primeira-Liga-Stats", "bra.1": "24/Serie-A-Stats", "usa.1": "22/Major-League-Soccer-Stats",
+    "eng.1": "9/Premier-League-Stats", "eng.2": "10/Championship-Stats",
+    "eng.3": "15/League-One-Stats", "eng.4": "16/League-Two-Stats",
+    "eng.5": "23/National-League-Stats",
+    "esp.1": "12/La-Liga-Stats", "esp.2": "17/Segunda-Division-Stats",
+    "ita.1": "11/Serie-A-Stats", "ita.2": "18/Serie-B-Stats",
+    "ger.1": "20/Bundesliga-Stats", "ger.2": "33/2-Bundesliga-Stats",
+    "ger.3": "59/3-Liga-Stats", "fra.1": "13/Ligue-1-Stats", "fra.2": "60/Ligue-2-Stats",
+    "ned.1": "23/Eredivisie-Stats", "por.1": "32/Primeira-Liga-Stats",
+    "bra.1": "24/Serie-A-Stats", "usa.1": "22/Major-League-Soccer-Stats",
     "uefa.champions": "8/Champions-League-Stats", "uefa.europa": "19/Europa-League-Stats",
+    "col.1": "26/Primera-A-Stats", "chi.1": "31/Primera-Division-Stats",
+    "rou.1": "47/Liga-I-Stats", "isr.1": "38/Ligat-haAl-Stats",
+    "chn.1": "33/Chinese-Super-League-Stats",
 }
 FBREF_LEAGUES_MAP = {k: f"{_FB_BASE}/{v}" for k, v in _FB_PATHS.items()}
 
@@ -82,7 +108,19 @@ SPORT_CONFIG = {
         "label_last_a": "последние 10 матчей во всех полях (через пробел)", "label_last_b": "последние 10 матчей во всех полях (через пробел)",
         "label_league_avg": "Среднее угловых по лиге", "actual_col": "actual_corners", "actual_col_label": "Угловые в матче",
         "match_context": True, "referee": False,
-        "league_avg_map": {"eng.1": 10.6, "eng.2": 10.4, "eng.3": 10.3, "eng.4": 10.2, "esp.1": 9.4, "esp.2": 9.2, "ita.1": 9.8, "ita.2": 9.7, "ger.1": 10.1, "ger.2": 10.2, "ger.3": 10.0, "fra.1": 9.5, "fra.2": 9.3, "rus.1": 9.8, "ned.1": 10.5, "ned.2": 10.3, "por.1": 10.1, "tur.1": 9.9, "bel.1": 10.2, "sco.1": 10.5, "sco.2": 10.1, "aut.1": 10.0, "sui.1": 10.1, "gre.1": 9.3, "den.1": 10.0, "swe.1": 10.4, "nor.1": 10.6, "ksa.1": 9.7, "jpn.1": 9.8, "aus.1": 10.7, "uefa.champions": 9.9, "uefa.europa": 9.8, "uefa.europa.conf": 9.7, "usa.1": 10.2, "mex.1": 9.8, "bra.1": 10.5, "arg.1": 9.9},
+        "league_avg_map": {
+            "eng.1": 10.6, "eng.2": 10.4, "eng.3": 10.3, "eng.4": 10.2, "eng.5": 10.1,
+            "esp.1": 9.4, "esp.2": 9.2, "ita.1": 9.8, "ita.2": 9.7, "ger.1": 10.1,
+            "ger.2": 10.2, "ger.3": 10.0, "fra.1": 9.5, "fra.2": 9.3, "rus.1": 9.8,
+            "ned.1": 10.5, "ned.2": 10.3, "por.1": 10.1, "tur.1": 9.9, "bel.1": 10.2,
+            "sco.1": 10.5, "sco.2": 10.1, "aut.1": 10.0, "sui.1": 10.1, "gre.1": 9.3,
+            "den.1": 10.0, "swe.1": 10.4, "nor.1": 10.6, "ksa.1": 9.7, "jpn.1": 9.8,
+            "aus.1": 10.7, "uefa.champions": 9.9, "uefa.europa": 9.8,
+            "uefa.europa.conf": 9.7, "usa.1": 10.2, "mex.1": 9.8, "bra.1": 10.5, "arg.1": 9.9,
+            "col.1": 9.6, "chi.1": 9.8, "conmebol.libertadores": 9.7,
+            "conmebol.sudamericana": 9.9, "rou.1": 9.9, "isr.1": 10.0,
+            "chn.1": 9.9, "afc.champions": 9.8, "concacaf.leagues.cup": 10.0,
+        },
         "context_factors": {"⚖️ Равный матч (без поправки)": 1.00, "🔥 Явный фаворит дома (давление на ворота гостей)": 1.10, "🚀 Явный фаворит в гостях (ожидается открытая игра)": 1.06, "🛡️ Закрытый / низовой матч (оба играют от обороны)": 0.92},
     },
     "fouls": {
@@ -102,7 +140,19 @@ SPORT_CONFIG = {
         "label_last_a": "последние 10 матчей во всех полях (через пробел)", "label_last_b": "последние 10 матчей во всех полях (через пробел)",
         "label_league_avg": "Среднее фолов по лиге", "actual_col": "actual_fouls", "actual_col_label": "Фолы в матче",
         "match_context": False, "referee": True,
-        "league_avg_map": {"eng.1": 23.5, "eng.2": 22.8, "eng.3": 23.2, "eng.4": 23.6, "esp.1": 24.8, "esp.2": 25.5, "ita.1": 24.6, "ita.2": 26.0, "ger.1": 22.6, "ger.2": 23.8, "ger.3": 24.4, "fra.1": 23.9, "fra.2": 24.5, "rus.1": 24.4, "ned.1": 21.8, "ned.2": 22.4, "por.1": 26.2, "tur.1": 26.0, "bel.1": 23.4, "sco.1": 23.2, "sco.2": 23.8, "aut.1": 24.8, "sui.1": 24.5, "gre.1": 26.4, "den.1": 22.5, "swe.1": 22.9, "nor.1": 22.2, "ksa.1": 22.8, "jpn.1": 21.5, "aus.1": 23.6, "uefa.champions": 22.4, "uefa.europa": 23.8, "uefa.europa.conf": 24.2, "usa.1": 23.6, "mex.1": 24.9, "bra.1": 26.8, "arg.1": 26.5},
+        "league_avg_map": {
+            "eng.1": 23.5, "eng.2": 22.8, "eng.3": 23.2, "eng.4": 23.6, "eng.5": 23.0,
+            "esp.1": 24.8, "esp.2": 25.5, "ita.1": 24.6, "ita.2": 26.0, "ger.1": 22.6,
+            "ger.2": 23.8, "ger.3": 24.4, "fra.1": 23.9, "fra.2": 24.5, "rus.1": 24.4,
+            "ned.1": 21.8, "ned.2": 22.4, "por.1": 26.2, "tur.1": 26.0, "bel.1": 23.4,
+            "sco.1": 23.2, "sco.2": 23.8, "aut.1": 24.8, "sui.1": 24.5, "gre.1": 26.4,
+            "den.1": 22.5, "swe.1": 22.9, "nor.1": 22.2, "ksa.1": 22.8, "jpn.1": 21.5,
+            "aus.1": 23.6, "uefa.champions": 22.4, "uefa.europa": 23.8,
+            "uefa.europa.conf": 24.2, "usa.1": 23.6, "mex.1": 24.9, "bra.1": 26.8, "arg.1": 26.5,
+            "col.1": 26.5, "chi.1": 25.8, "conmebol.libertadores": 25.5,
+            "conmebol.sudamericana": 26.0, "rou.1": 24.8, "isr.1": 23.5,
+            "chn.1": 23.5, "afc.champions": 23.0, "concacaf.leagues.cup": 24.0,
+        },
         "context_factors": None,
     },
 }
@@ -116,93 +166,68 @@ HISTORY_FIELDNAMES = (
 NUMERIC_COLS = {"line", "odds_over", "odds_under", "a_home_season", "b_away_season", "a_last", "b_last", "weight_last", "a_mixed", "b_mixed", "lam", "variance", "p_over", "p_push", "p_under", "ev_over", "ev_under", "kelly_pct", "stake", "profit"}
 ACTUAL_COLS = {"actual_corners", "actual_fouls"}
 
-def set_flash(level, msg):
-    if "flash_queue" not in st.session_state: st.session_state["flash_queue"] = []
-    q = st.session_state["flash_queue"]
-    if (level, msg) not in q: q.append((level, msg))
+# --- ДИНАМИЧЕСКОЕ ОБНАРУЖЕНИЕ ЛИГ ---
+@st.cache_data(ttl=86400, show_spinner=False)
+def fetch_all_espn_soccer_leagues():
+    """Возвращает dict: {slug: display_name} из discovery-индекса ESPN."""
+    url = f"{ESPN_CORE_URL}/leagues"
+    try:
+        resp = requests.get(url, params={"limit": 1000}, headers=HEADERS, timeout=20)
+        if resp.status_code != 200:
+            LOG.warning(f"discovery HTTP {resp.status_code}")
+            return {}
+        data = resp.json()
+        leagues = {}
+        for item in data.get("items", []):
+            ref = item.get("$ref", "")
+            slug = ref.split("/leagues/")[-1].split("/")[0] if "/leagues/" in ref else ""
+            if not slug:
+                continue
+            name = item.get("name") or item.get("displayName") or slug
+            leagues[slug] = str(name)
+        LOG.info(f"discovery found {len(leagues)} leagues")
+        return leagues
+    except Exception as e:
+        LOG.warning(f"discovery error: {e}")
+        return {}
 
-def render_flash():
-    if "flash_queue" in st.session_state:
-        while st.session_state["flash_queue"]:
-            level, msg = st.session_state["flash_queue"].pop(0)
-            {"success": st.success, "info": st.info, "warning": st.warning, "error": st.error}.get(level, st.info)(msg)
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_merged_leagues():
+    """Объединяет BASE_LEAGUES_MAP (человекочитаемые) + discovery (недостающие)."""
+    merged = dict(BASE_LEAGUES_MAP)  # {display_name: slug}
+    known_slugs = set(merged.values())
+    discovered = fetch_all_espn_soccer_leagues()
+    added = 0
+    for slug, name in discovered.items():
+        if slug not in known_slugs:
+            merged[f"🌐 {name} ({slug})"] = slug
+            added += 1
+    LOG.info(f"merged leagues: base={len(BASE_LEAGUES_MAP)}, discovered={len(discovered)}, added={added}, total={len(merged)}")
+    return merged
 
-def poisson_pmf(k, lam):
-    if lam <= 0: return 1.0 if k == 0 else 0.0
-    return math.exp(k * math.log(lam) - lam - math.lgamma(k + 1))
+def _extract_stat_from_boxscore(s_data, stat_keys):
+    out = {}
+    for t_box in s_data.get("boxscore", {}).get("teams", ()):
+        tid = str(t_box.get("team", {}).get("id")); ha = t_box.get("homeAway", "")
+        for stat in t_box.get("statistics", ()):
+            if stat.get("name") in stat_keys:
+                try: out[tid] = {"value": float(stat.get("displayValue", 0)), "home_away": ha}
+                except: pass
+                break
+    if len(out) < 2 and any(k in stat_keys for k in ("wonCorners", "cornerKicks", "corners", "cornersWon", "teamCorners", "totalCorners")):
+        counts = {}
+        for play in s_data.get("commentary", ()):
+            txt = str(play.get("text", "")).lower()
+            if "corner" in txt:
+                team = play.get("team", {}).get("id")
+                if team:
+                    counts[str(team)] = counts.get(str(team), 0) + 1
+        if len(counts) == 2:
+            for tid, c in counts.items():
+                out.setdefault(tid, {"value": float(c), "home_away": ""})
+    return out
 
-def neg_binom_pmf(k, lam, var, nb_threshold):
-    if var is None or var <= lam * nb_threshold: return poisson_pmf(k, lam)
-    p = lam / var
-    r = min(5000.0, (lam ** 2) / max(var - lam, 1e-6))
-    log_coeff = math.lgamma(k + r) - math.lgamma(k + 1) - math.lgamma(r)
-    log_prob = log_coeff + r * math.log(p) + k * math.log(1.0 - p)
-    return math.exp(min(log_prob, 700.0))
-
-def get_pmf(k, lam, var, nb_threshold):
-    return neg_binom_pmf(k, lam, var, nb_threshold) if (var is not None and var > lam * nb_threshold) else poisson_pmf(k, lam)
-
-def get_cdf(k, lam, var, nb_threshold):
-    return sum(get_pmf(i, lam, var, nb_threshold) for i in range(k + 1))
-
-def calculate_probabilities(lam, line, nb_threshold, var=None):
-    if float(line).is_integer():
-        t = int(math.floor(line))
-        p_push = get_pmf(t, lam, var, nb_threshold)
-        p_under = get_cdf(t - 1, lam, var, nb_threshold) if t > 0 else 0.0
-        p_over = max(0.0, 1.0 - p_under - p_push)
-    else:
-        p_push = 0.0
-        p_under = get_cdf(int(math.floor(line)), lam, var, nb_threshold)
-        p_over = max(0.0, 1.0 - p_under)
-    return p_over, p_push, p_under
-
-def ev_with_push(p_win, p_lose, odds): return p_win * (odds - 1.0) - p_lose
-def kelly_with_push(p_win, p_lose, odds): return max(0.0, (p_win * (odds - 1.0) - p_lose) / (odds - 1.0)) if odds > 1.0 else 0.0
-
-def settle_bet(result_val, line_val, rec_str, stake_val, odds_over, odds_under):
-    is_over = "OVER" in str(rec_str).upper()
-    odds = float(odds_over if is_over else odds_under) if pd.notna(odds_over if is_over else odds_under) else 1.0
-    if result_val == line_val:
-        return "PUSH", 0.0
-    won = (is_over and result_val > line_val) or (not is_over and result_val < line_val)
-    if won:
-        return "WIN", round(stake_val * (odds - 1.0), 2)
-    return "LOSS", round(-stake_val, 2)
-
-def parse_series(raw_str):
-    s = str(raw_str).strip().lower()
-    if not s: raise ValueError("Пустая строка")
-    s = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", s)
-    if "," in s and "." not in s:
-        s = s.replace(",", ".")
-    elif "," in s and "." in s:
-        s = s.replace(",", " ")
-    cleaned = re.sub(r"[^0-9.\-\s]", " ", s).strip()
-    if not cleaned: raise ValueError("Пустая строка")
-    nums = [float(x) for x in cleaned.split()]
-    if not nums: raise ValueError("Нет чисел")
-    mean_val = sum(nums) / len(nums)
-    var_val = (sum((x - mean_val) ** 2 for x in nums) / (len(nums) - 1)) if len(nums) > 1 else None
-    return mean_val, var_val
-
-def _var(arr):
-    if not arr or len(arr) < 2: return None
-    m = sum(arr) / len(arr)
-    return sum((x - m) ** 2 for x in arr) / (len(arr) - 1)
-
-def _build_month_ranges(league_slug):
-    now = datetime.now()
-    y, m = (now.year, 1) if league_slug in CALENDAR_LEAGUES else ((now.year, 7) if now.month >= 7 else (now.year - 1, 7))
-    ranges = []
-    while (y, m) <= (now.year, now.month):
-        last = calendar.monthrange(y, m)[1]
-        end = now.day if (y == now.year and m == now.month) else last
-        ranges.append(f"{y}{m:02d}01-{y}{m:02d}{end:02d}")
-        m += 1
-        if m > 12: m, y = 1, y + 1
-    return ranges
-
+@st.cache_data(ttl=1800)
 def fetch_teams_espn(league_slug):
     try:
         resp = requests.get(f"{ESPN_BASE_URL}/{league_slug}/teams", headers=HEADERS, timeout=12)
@@ -231,28 +256,6 @@ def _sched_completed_ids(sched_json, league_slug):
         if not is_uefa and ev_league != league_slug: continue
         if ev.get("id"): ids.append(ev["id"])
     return ids
-
-def _extract_stat_from_boxscore(s_data, stat_keys):
-    out = {}
-    for t_box in s_data.get("boxscore", {}).get("teams", ()):
-        tid = str(t_box.get("team", {}).get("id")); ha = t_box.get("homeAway", "")
-        for stat in t_box.get("statistics", ()):
-            if stat.get("name") in stat_keys:
-                try: out[tid] = {"value": float(stat.get("displayValue", 0)), "home_away": ha}
-                except: pass
-                break
-    if len(out) < 2 and any(k in stat_keys for k in ("wonCorners", "cornerKicks", "corners", "cornersWon", "teamCorners", "totalCorners")):
-        counts = {}
-        for play in s_data.get("commentary", ()):
-            txt = str(play.get("text", "")).lower()
-            if "corner" in txt:
-                team = play.get("team", {}).get("id")
-                if team:
-                    counts[str(team)] = counts.get(str(team), 0) + 1
-        if len(counts) == 2:
-            for tid, c in counts.items():
-                out.setdefault(tid, {"value": float(c), "home_away": ""})
-    return out
 
 @st.cache_data(ttl=1800)
 def fetch_team_stats_espn(league_slug, team_id, is_home_target, stat_keys):
@@ -458,6 +461,93 @@ def detect_sport_from_csv(df):
 
 def history_path(sport): return os.path.join(BASE_DIR, SPORT_CONFIG[sport]["history_file"])
 
+def set_flash(level, msg):
+    if "flash_queue" not in st.session_state: st.session_state["flash_queue"] = []
+    q = st.session_state["flash_queue"]
+    if (level, msg) not in q: q.append((level, msg))
+
+def render_flash():
+    if "flash_queue" in st.session_state:
+        while st.session_state["flash_queue"]:
+            level, msg = st.session_state["flash_queue"].pop(0)
+            {"success": st.success, "info": st.info, "warning": st.warning, "error": st.error}.get(level, st.info)(msg)
+
+def poisson_pmf(k, lam):
+    if lam <= 0: return 1.0 if k == 0 else 0.0
+    return math.exp(k * math.log(lam) - lam - math.lgamma(k + 1))
+
+def neg_binom_pmf(k, lam, var, nb_threshold):
+    if var is None or var <= lam * nb_threshold: return poisson_pmf(k, lam)
+    p = lam / var
+    r = min(5000.0, (lam ** 2) / max(var - lam, 1e-6))
+    log_coeff = math.lgamma(k + r) - math.lgamma(k + 1) - math.lgamma(r)
+    log_prob = log_coeff + r * math.log(p) + k * math.log(1.0 - p)
+    return math.exp(min(log_prob, 700.0))
+
+def get_pmf(k, lam, var, nb_threshold):
+    return neg_binom_pmf(k, lam, var, nb_threshold) if (var is not None and var > lam * nb_threshold) else poisson_pmf(k, lam)
+
+def get_cdf(k, lam, var, nb_threshold):
+    return sum(get_pmf(i, lam, var, nb_threshold) for i in range(k + 1))
+
+def calculate_probabilities(lam, line, nb_threshold, var=None):
+    if float(line).is_integer():
+        t = int(math.floor(line))
+        p_push = get_pmf(t, lam, var, nb_threshold)
+        p_under = get_cdf(t - 1, lam, var, nb_threshold) if t > 0 else 0.0
+        p_over = max(0.0, 1.0 - p_under - p_push)
+    else:
+        p_push = 0.0
+        p_under = get_cdf(int(math.floor(line)), lam, var, nb_threshold)
+        p_over = max(0.0, 1.0 - p_under)
+    return p_over, p_push, p_under
+
+def ev_with_push(p_win, p_lose, odds): return p_win * (odds - 1.0) - p_lose
+def kelly_with_push(p_win, p_lose, odds): return max(0.0, (p_win * (odds - 1.0) - p_lose) / (odds - 1.0)) if odds > 1.0 else 0.0
+
+def settle_bet(result_val, line_val, rec_str, stake_val, odds_over, odds_under):
+    is_over = "OVER" in str(rec_str).upper()
+    odds = float(odds_over if is_over else odds_under) if pd.notna(odds_over if is_over else odds_under) else 1.0
+    if result_val == line_val:
+        return "PUSH", 0.0
+    won = (is_over and result_val > line_val) or (not is_over and result_val < line_val)
+    if won:
+        return "WIN", round(stake_val * (odds - 1.0), 2)
+    return "LOSS", round(-stake_val, 2)
+
+def parse_series(raw_str):
+    s = str(raw_str).strip().lower()
+    if not s: raise ValueError("Пустая строка")
+    s = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", s)
+    if "," in s and "." not in s:
+        s = s.replace(",", ".")
+    elif "," in s and "." in s:
+        s = s.replace(",", " ")
+    cleaned = re.sub(r"[^0-9.\-\s]", " ", s).strip()
+    if not cleaned: raise ValueError("Пустая строка")
+    nums = [float(x) for x in cleaned.split()]
+    if not nums: raise ValueError("Нет чисел")
+    mean_val = sum(nums) / len(nums)
+    var_val = (sum((x - mean_val) ** 2 for x in nums) / (len(nums) - 1)) if len(nums) > 1 else None
+    return mean_val, var_val
+
+def _var(arr):
+    if not arr or len(arr) < 2: return None
+    m = sum(arr) / len(arr)
+    return sum((x - m) ** 2 for x in arr) / (len(arr) - 1)
+
+def _build_month_ranges(league_slug):
+    now = datetime.now()
+    y, m = (now.year, 1) if league_slug in CALENDAR_LEAGUES else ((now.year, 7) if now.month >= 7 else (now.year - 1, 7))
+    ranges = []
+    while (y, m) <= (now.year, now.month):
+        last = calendar.monthrange(y, m)[1]
+        end = now.day if (y == now.year and m == now.month) else last
+        ranges.append(f"{y}{m:02d}01-{y}{m:02d}{end:02d}")
+        m += 1
+        if m > 12: m, y = 1, y + 1
+    return ranges
+
 # --- SIDEBAR ---
 with st.sidebar:
     st.header("⚙️ Вид спорта")
@@ -523,8 +613,12 @@ with tab_calc:
 
     if source_mode == "🌐 Автозагрузка онлайн (ESPN + резерв FBref)":
         try:
-            sel_league_name = st.selectbox("Выберите лигу", list(LEAGUES_MAP.keys()), key=f"league_{sport_choice}")
-            league_slug = LEAGUES_MAP.get(sel_league_name, "eng.1")
+            # --- ДИНАМИЧЕСКИЙ СПИСОК ЛИГ ---
+            with st.spinner("Загружаем список лиг ESPN..."):
+                merged_leagues = get_merged_leagues()
+            st.caption(f"📡 Доступно лиг: **{len(merged_leagues)}** (база + ESPN discovery). Обновите кэш в боковом меню, если список устарел.")
+            sel_league_name = st.selectbox("Выберите лигу", list(merged_leagues.keys()), key=f"league_{sport_choice}")
+            league_slug = merged_leagues.get(sel_league_name, "eng.1")
             teams, teams_err = fetch_teams_espn(league_slug)
             if teams_err: st.warning(f"Ошибка: {teams_err}")
             elif not teams: st.warning("Список команд недоступен.")
